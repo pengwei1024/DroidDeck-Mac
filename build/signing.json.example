@@ -1,0 +1,6 @@
+{
+  "identity": "Your Organization (TEAMID1234)",
+  "hardenedRuntime": true,
+  "gatekeeperAssess": false,
+  "entitlements": "build/entitlements.mac.plist"
+}
