@@ -2,7 +2,7 @@ import SwiftUI
 import AVFoundation
 
 enum Page: String, CaseIterable, Identifiable {
-    case home = "设备概览", media = "截图与录屏", apps = "应用管理", files = "文件浏览", props = "系统属性", logs = "设备日志", settings = "偏好设置"
+    case home = "设备概览", media = "截图与录屏", apps = "应用管理", files = "文件管理", props = "系统属性", logs = "设备日志", settings = "偏好设置"
     var id: String { rawValue }
     var icon: String {
         switch self {
@@ -26,6 +26,7 @@ struct Notice: Identifiable {
 @MainActor
 final class Store: ObservableObject {
     let tools: Tools
+    let mcp = MCPService()
     init(tools: Tools = .bundled) { self.tools = tools }
     @Published var page: Page = .home
     @Published var devices: [Device] = []
@@ -40,7 +41,7 @@ final class Store: ObservableObject {
     @Published var showGuide = false
     @Published var notice: Notice?
     @Published var operation: String?
-    @Published var package = ""
+    @Published var files = FileBrowser()
     @Published var following = true
     @Published var media: [URL] = []
     @Published var mirror: Process?
@@ -63,6 +64,7 @@ final class Store: ObservableObject {
 
     func start() {
         guard monitor == nil else { return }
+        mcp.start(store: self)
         loadMedia()
         monitor = Task {
             var tick = 0
@@ -97,9 +99,12 @@ final class Store: ObservableObject {
         }
     }
     func change(_ id: String) {
+        mcp.deviceChanged()
         selected = id
         generation = UUID()
-        info = Info(); activity = nil; package = ""; querying = false
+        info = Info(); activity = nil; querying = false
+        files.invalidate()
+        files = FileBrowser()
         if ready { Task { await details(); await foreground() } }
     }
     func details() async {
@@ -130,7 +135,7 @@ final class Store: ObservableObject {
             do { try await work(active) } catch { self.error = error.localizedDescription }
         }
     }
-    func openFiles(_ name: String) { package = name; page = .files }
+    func openFiles(_ name: String) { files.setPrivate(name); page = .files }
     func toast(_ message: String, file: URL? = nil) {
         let msg = Notice(message: message, file: file)
         notice = msg
@@ -248,6 +253,9 @@ final class Store: ObservableObject {
     }
     func shutdown() {
         monitor?.cancel()
+        monitor = nil
+        mcp.stop()
+        files.invalidate()
         for p in [recorder,mirror].compactMap({$0}) where p.isRunning { Self.stop(p) }
     }
 }

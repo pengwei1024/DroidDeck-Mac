@@ -54,6 +54,7 @@ import Foundation
         check(binary.starts(with:[137,80,78,71,13,10,26,10]),"PNG stream")
         do { _ = try await Runner.run(URL(fileURLWithPath:"/bin/sleep"),["5"],timeout:0.15); fatalError("timeout failed") }
         catch { check(error.localizedDescription.contains("超时"),"process timeout") }
+        try await checkStorage(client, root, check)
         print("PASS  \(count) checks")
     }
 }

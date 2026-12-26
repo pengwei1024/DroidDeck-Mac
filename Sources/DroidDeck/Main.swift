@@ -88,7 +88,7 @@ struct Root: View {
                         case .home: Overview()
                         case .media: MediaView()
                         case .apps: AppsView().id(s.selected)
-                        case .files: FilesView().id(s.selected)
+                        case .files: FilesView(browser:s.files).id(s.selected)
                         case .props: PropertiesView().id(s.selected)
                         case .logs: LogsView().id(s.selected)
                         case .settings: SettingsView()
@@ -102,12 +102,12 @@ struct Root: View {
                 if let n = s.notice {
                     HStack(spacing:12) {
                         Image(systemName:"checkmark.circle.fill").foregroundColor(.mintText)
-                        Text(n.message)
+                        Text(n.message).lineLimit(1).truncationMode(.middle)
                         if let url = n.file {
                             Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]); s.notice = nil }.buttonStyle(TextAction())
                         }
                         IconButton("xmark","关闭") { s.notice = nil }
-                    }.padding(.vertical,7).padding(.horizontal,14).card(12).shadow(color:.black.opacity(0.13),radius:12,y:4).padding(.bottom,20)
+                    }.padding(.vertical,7).padding(.horizontal,14).card(12).shadow(color:.black.opacity(0.13),radius:12,y:4).padding(.bottom,20).padding(.horizontal,24)
                 }
             }
             .sheet(isPresented:$s.showConnect) { ConnectView() }
@@ -151,6 +151,9 @@ struct Sidebar: View {
             group("调试工具").padding(.top,23)
             item(.files); item(.props); item(.logs)
             Spacer()
+            Button { s.page = .settings } label: {
+                MCPIndicator(service:s.mcp).padding(.horizontal,16).frame(height:30).contentShape(Rectangle())
+            }.buttonStyle(.plain).help("查看 UIAutomator2 MCP 服务")
             item(.settings)
             Divider().padding(.horizontal,9).padding(.vertical,9)
             Button { s.showConnect = true } label: {

@@ -87,6 +87,7 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:18) {
+                MCPSettings(service:s.mcp)
                 VStack(alignment:.leading,spacing:16) {
                     Label("保存位置",systemImage:"folder").heading()
                     HStack {
@@ -114,12 +115,15 @@ struct SettingsView: View {
                 HStack(spacing:14) {
                     BrandIcon().frame(width:52,height:52)
                     VStack(alignment:.leading,spacing:5) {
-                        Text("DroidDeck  1.0").heading()
+                        Text("DroidDeck  1.1").heading()
                         Text("Apple Silicon    ·    ADB    ·    scrcpy 5.1").foregroundColor(.muted)
                     }
                     Spacer()
                     Button("连接指南"){ s.showGuide = true }.buttonStyle(ActionStyle())
-                    Button("开源许可"){ NSWorkspace.shared.open(s.tools.assets.appendingPathComponent("LICENSE.txt")) }.buttonStyle(ActionStyle())
+                    Menu("开源许可") {
+                        Button("scrcpy"){ NSWorkspace.shared.open(s.tools.assets.appendingPathComponent("LICENSE.txt")) }
+                        Button("UIAutomator2"){ NSWorkspace.shared.open(s.tools.assets.deletingLastPathComponent().appendingPathComponent("uiautomator2/LICENSE.txt")) }
+                    }.fixedSize()
                 }.padding(18).card()
             }
         }

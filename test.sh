@@ -18,7 +18,8 @@ exec "$@"
 CMD
 cat > "$root/bin/stat" <<'CMD'
 #!/bin/sh
-exec /usr/bin/stat -f '%z %m' "$3"
+shift 2
+exec /usr/bin/stat -f '%Xp %z %m' "$@"
 CMD
 cat > "$root/bin/getprop" <<'CMD'
 #!/bin/sh
@@ -38,8 +39,20 @@ cat screen.png
 CMD
 cp scrcpy-macos-aarch64-v5.1/scrcpy.png "$root/screen.png"
 chmod +x "$root"/bin/*
-Scripts/swiftc.sh Sources/DroidDeck/{Android,Client}.swift Tests/DroidDeckTests/Run.swift -o "$root/tests"
+core=(Sources/DroidDeck/{Android,Client,Storage}.swift)
+app=("${core[@]}" Sources/DroidDeck/{Store,FileBrowser,MCPTransport,MCPService,Uiautomator}.swift)
+Scripts/swiftc.sh "${core[@]}" Tests/DroidDeckTests/{Run,StorageTests}.swift -o "$root/tests"
 "$root/tests" "$root"
+
+Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/MCPTransport.swift Tests/DroidDeckTests/MCPTransportTests.swift -o "$root/mcp-transport"
+"$root/mcp-transport"
+Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/Uiautomator.swift Tests/DroidDeckTests/UiautomatorTests.swift -o "$root/uiautomator"
+"$root/uiautomator"
+Scripts/swiftc.sh -whole-module-optimization "${app[@]}" Tests/DroidDeckTests/MCPServiceTests.swift -o "$root/mcp-service"
+"$root/mcp-service" "$root"
+
+Scripts/swiftc.sh -whole-module-optimization "${app[@]}" Tests/DroidDeckTests/FileBrowserTests.swift -o "$root/file-browser"
+"$root/file-browser" "$root"
 
 mode=fixture
 if [[ "${1:-}" == --device ]]; then
@@ -65,5 +78,5 @@ else
     echo "SKIP  未安装 ffmpeg，跳过模拟录屏。"
     exit 0
 fi
-Scripts/swiftc.sh -whole-module-optimization Sources/DroidDeck/{Android,Client,Store}.swift Tests/DroidDeckTests/Media.swift -o "$root/media-check"
+Scripts/swiftc.sh -whole-module-optimization "${app[@]}" Tests/DroidDeckTests/Media.swift -o "$root/media-check"
 "$root/media-check" "$root" "$mode"

@@ -40,6 +40,9 @@ src="scrcpy-macos-aarch64-v5.1"
 for name in adb scrcpy scrcpy-server scrcpy.png disconnected.png scrcpy.1 LICENSE; do
     [[ -s "$src/$name" ]] || fail "缺少 $src/$name，请按 README 将 scrcpy 5.1 的 macOS Apple Silicon 发行包解压到项目根目录。"
 done
+u2=Resources/uiautomator2
+[[ -s "$u2/LICENSE.txt" && -s "$u2/u2.jar" ]] || fail "缺少 UIAutomator2 资源，请检查 $u2。"
+[[ "$(shasum -a 256 "$u2/u2.jar" | cut -d ' ' -f 1)" == "1bd7c57fe019d0275a66b936ed5d7ea5f244d98e5e3ba3d1ccf4a14e721ef94f" ]] || fail "UIAutomator2 资源校验失败。"
 
 # Keep the optional password out of the compiler and helper environments.
 unset notary_password
@@ -109,6 +112,8 @@ install -m 644 Resources/Info.plist "$bin/Info.plist"
 install -m 644 .build/DroidDeck.icns "$bin/Resources/"
 install -m 644 "$src"/{scrcpy-server,scrcpy.png,disconnected.png,scrcpy.1} "$assets/"
 install -m 644 "$src/LICENSE" "$assets/LICENSE.txt"
+mkdir -p "$bin/Resources/uiautomator2"
+install -m 644 "$u2"/{u2.jar,LICENSE.txt} "$bin/Resources/uiautomator2/"
 
 sign=(--force --sign "$sign_id" "$timestamp")
 if [[ "$runtime" == true ]]; then sign+=(--options runtime); fi
