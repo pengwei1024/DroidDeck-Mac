@@ -10,6 +10,7 @@ private extension MCPCatalog.Category {
         case .input: return "keyboard"
         case .system: return "switch.2"
         case .watch: return "eye"
+        case .adb: return "terminal"
         }
     }
 }
@@ -132,6 +133,10 @@ private struct MCPToolDetail: View {
                         .background(color.opacity(0.10),in:Capsule())
                 }
                 Text(entry.guide.summary).lineSpacing(4).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                if case .adb(let permission) = tool.group {
+                    MCPPermissionRow(service:store.mcp,permission:permission)
+                        .padding(14).background(Color.sidebar,in:RoundedRectangle(cornerRadius:10))
+                }
                 Divider()
                 HStack {
                     Text("调用示例").fontWeight(.semibold)

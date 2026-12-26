@@ -27,6 +27,11 @@ import AVFoundation
         store.selected = device.id
         store.folder = root.appendingPathComponent("media").path
         print("OK  \(real ? "Android" : "fixture") connected")
+        let shell = try await store.client.adbShell("printf '%s' 'DroidDeck 中文' | cat; printf 'err' >&2; exit 7")
+        guard shell.stdout == "DroidDeck 中文", shell.stderr == "err", shell.exitCode == 7 else {
+            throw Failure("ADB Shell 管道、错误输出或退出码未按预期返回。")
+        }
+        print("OK  Android shell quoting, pipeline and exit status")
         if real {
             let info = try await store.client.info()
             print("OK  Android \(info.release), API \(info.sdk)")

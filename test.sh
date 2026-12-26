@@ -40,10 +40,12 @@ CMD
 cp scrcpy-macos-aarch64-v5.1/scrcpy.png "$root/screen.png"
 chmod +x "$root"/bin/*
 core=(Sources/DroidDeck/{Android,Client,Storage}.swift)
-app=("${core[@]}" Sources/DroidDeck/{Store,FileBrowser,MCPTransport,MCPService,MCPDevice,MCPElements,MCPTouch,MCPWatchers,MCPCatalog,MCPToolGuide,Uiautomator,MultiTouch}.swift)
+app=("${core[@]}" Sources/DroidDeck/{Store,FileBrowser,ADBShell,MCPADB,MCPTransport,MCPService,MCPDevice,MCPElements,MCPTouch,MCPWatchers,MCPCatalog,MCPToolGuide,Uiautomator,MultiTouch}.swift)
 Scripts/swiftc.sh "${core[@]}" Tests/DroidDeckTests/{Run,StorageTests}.swift -o "$root/tests"
 "$root/tests" "$root"
 
+Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/ADBShell.swift Tests/DroidDeckTests/ADBShellTests.swift -o "$root/adb-shell"
+"$root/adb-shell"
 Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/MCPTransport.swift Tests/DroidDeckTests/MCPTransportTests.swift -o "$root/mcp-transport"
 "$root/mcp-transport"
 Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/Uiautomator.swift Tests/DroidDeckTests/UiautomatorTests.swift -o "$root/uiautomator"

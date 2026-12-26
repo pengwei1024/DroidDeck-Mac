@@ -73,7 +73,7 @@
 | 交互投屏 | 在独立的 scrcpy 窗口中用键鼠控制设备，设置视频最长边和 USB 投屏时保持唤醒 |
 | 应用管理 | 搜索第三方或全部应用，安装 APK，启动或强制停止应用，打开私有目录 |
 | 文件管理 | 在内部存储、可移除 SD 卡与 Mac 间批量传输，预览、复制、移动和整理文件，导出可调试应用的数据 |
-| UIAutomator2 MCP | 随应用运行，支持应用启停、控件定位、自动等待、弹窗处理、文本与按键输入、拖拽和多指滑动 |
+| UIAutomator2 MCP | 随应用运行，支持应用启停、控件定位、自动等待、弹窗处理、文本与按键输入、拖拽、多指滑动和可选的 ADB Shell |
 | 系统属性 | 搜索 `getprop` 结果，确认后用 `setprop` 写入并回读验证 |
 | 设备日志 | 查看最近 800 条 Logcat 记录，按级别和关键词筛选，自动刷新并导出文本 |
 
@@ -123,7 +123,7 @@
 url = "http://127.0.0.1:17890/mcp"
 ```
 
-在侧栏打开 **MCP 能力**，或点击偏好设置里的 **能力列表**，即可查看全部 **56 个工具**。可以按中文说明、英文工具名或参数搜索，按分类和只读属性筛选，复制工具名、`tools/call` 参数示例或输入 Schema。浏览列表无需连接手机，复制示例不会执行操作。
+在侧栏打开 **MCP 能力**，或点击偏好设置里的 **能力列表**，即可查看全部 **57 个工具**。可以按中文说明、英文工具名或参数搜索，按分类和只读属性筛选，复制工具名、`tools/call` 参数示例或输入 Schema。浏览列表无需连接手机，复制示例不会执行操作。
 
 更多用法见 [MCP 操作指南](MCP.md)。建议先调用 `list_devices` 确认标为 `selected` 的设备。其他工具可传入 `serial` 锁定目标，与界面所选设备不一致时会拒绝执行。
 
@@ -137,7 +137,10 @@ url = "http://127.0.0.1:17890/mcp"
 | 多指长按与局部截屏 | `multi_long_press`、`select_screenshot_region` |
 | 输入与剪贴板 | `set_text`、`append_text`、`insert_text`、`editor_action`、`get_clipboard`、`set_clipboard`、`paste_clipboard` |
 | 按键与系统 | `press`、`press_keycode`、`key_combination`、`open_notification`、`open_quick_settings`、`screen_on`、`screen_off`、`set_orientation`、`freeze_rotation`、`get_toast` |
+| ADB 调试 | [`adb_shell`](MCP.md#adb-shell)（默认关闭，按设备临时授权） |
 | 弹窗与界面变化 | `watch_popup`、`watch_ui`、`wait_for_change`、`list_watchers`、`stop_watcher` |
+
+需要在 Android 上执行命令时，在「偏好设置」或「MCP 能力 → ADB 调试 → 执行 Android Shell 命令」中开启 **ADB Shell**。本机任何程序都能在授权期间通过 MCP 执行命令，包括修改设置和删除文件。用完请关闭。切换设备、检测到断连、暂停服务或退出都会撤销授权。
 
 控件可用文字、资源 ID、包名、正则表达式、父子或兄弟关系和状态组合定位，也可以按原始 UI 层级使用 XPath。弹窗自动点击需要显式注册，默认 30 秒内只触发一次。在 MCP 设置中可停止全部监听。暂停 MCP、切换设备或退出应用会清除规则。
 
@@ -200,7 +203,7 @@ open dist/DroidDeck.app
 
 默认使用模拟 ADB，覆盖设备识别、属性读写、私有目录导出、批量传输、路径校验、取消清理、MCP 握手、工具调用和启停。自动化测试使用开发工具附带的 `/usr/bin/python3` 模拟 UIAutomator2 HTTP 服务和 scrcpy 触控连接，检查 XPath、等待、弹窗撤销、输入法回执、触点顺序和中途取消。安装 FFmpeg 后还会运行截图、视频保存和投屏进程测试。
 
-要验证真实设备，先将手机切到可以截图的测试页面，再运行以下命令。测试会读取前台应用与系统属性，尝试列出前台应用私有目录，截取一张图片并录制约 6 秒视频。临时文件随测试目录清理。
+要验证真实设备，先将手机切到可以截图的测试页面，再运行以下命令。测试会用固定文本检查 Shell 的管道、错误输出和退出码，读取前台应用与系统属性，尝试列出前台应用私有目录，截取一张图片并录制约 6 秒视频。临时文件随测试目录清理。
 
 ```bash
 ./test.sh --device

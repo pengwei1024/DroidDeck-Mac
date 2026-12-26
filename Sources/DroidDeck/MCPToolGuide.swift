@@ -21,6 +21,10 @@ extension MCPService {
         "dump_hierarchy": .init("读取界面层级", "以 XML 查看控件的文字、资源 ID、位置和层级关系。可隐藏不重要的节点。",
             ["compressed":false]),
 
+        // ADB 调试
+        "adb_shell": .init("执行 Android Shell 命令", "在所选设备上执行命令，支持管道和重定向。直接填写命令，省略 adb shell 前缀。返回标准输出、错误输出、退出码、超时及截断标记。命令可修改或删除设备数据。",
+            ["command":"getprop ro.build.version.release","timeoutMs":10000]),
+
         // 控件定位与交互
         "find_element": .init("查找单个控件", "使用控件属性或 XPath 查找首个匹配项，读取文字、状态和可见范围。",
             ["resourceId":"org.example:id/search"]),

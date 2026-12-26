@@ -4,6 +4,47 @@
 
 下文每行 JSON 都是一组独立的 `tools/call` 参数。多个调用按顺序发送。文本结果中的 `false` 表示条件未满足或滚动未成功，`isError: true` 表示执行出错。输入操作丢失回执时先检查界面，直接重试可能重复操作。
 
+## ADB Shell
+
+`adb_shell` 在 DroidDeck 当前选中的 **Android 设备** 上执行一条非交互式命令。命令由设备上的 `sh` 解释，支持引号、管道和重定向。省略 `adb shell` 前缀。此工具不能执行 Mac 终端命令，也不处理 `adb push`、`adb pull` 或 `adb install` 等主机端操作。
+
+1. 在 Mac 上选择已连接的设备，在「偏好设置」或 `adb_shell` 工具详情中打开 **ADB Shell**，核对设备后确认。本机任何程序在授权期间都可以通过 MCP 读取数据、修改设置或删除文件，请只在可信环境中开启。
+2. 调用 `list_devices` 确认目标，建议把返回的设备序列号填入 `serial`。以下示例中的序列号仅作演示。
+3. 使用后关闭开关。切换设备、检测到断连、暂停服务或退出应用时，授权也会失效。工具始终显示在列表中，MCP 客户端无法自行开启权限。
+
+```jsonl
+{"name":"adb_shell","arguments":{"command":"getprop ro.build.version.release","serial":"emulator-5554"}}
+{"name":"adb_shell","arguments":{"command":"pm list packages -3 | sort","timeoutMs":10000}}
+{"name":"adb_shell","arguments":{"command":"logcat -d -t 100 -v threadtime '*:W'","maxOutputBytes":32768}}
+```
+
+| 参数 | 约束 |
+| --- | --- |
+| `command` | 必填，最长 16384 个 UTF-8 字节，不可为空、全空白或包含 NUL |
+| `timeoutMs` | 默认 10000 毫秒，范围 1–60000 |
+| `maxOutputBytes` | 标准输出与错误输出分别计算，默认各 65536 字节，范围 1–262144 |
+
+`content[0].text` 是 JSON 字符串。命令返回非零退出码或超时时，`isError` 为 `true`，仍可读取已捕获的输出。以下是第一条命令可能返回的内容。
+
+```json
+{"stdout":"15\n","stderr":"","exitCode":0,"timedOut":false,"truncated":false,"stdoutTruncated":false,"stderrTruncated":false}
+```
+
+任一输出超过限制时，`truncated` 和对应流的标记为 `true`。仅适用于文本输出，截屏请使用 `screenshot`。超时会返回 `exitCode: null`。超时或撤销权限会停止本机 ADB 请求，设备上已执行的操作和已启动的后台进程可能仍然生效。请先检查设备状态，再决定是否重试。
+
+## 常见调试任务的支持范围
+
+| 任务 | 当前可用方式 | 仍缺少的独立能力 |
+| --- | --- | --- |
+| 检查应用 | `current_app` 读取前台应用，`app_wait` 等待前台包名或 Activity。用 Shell 查询包名、版本及进程 | 按包名查询安装状态、版本、运行状态和 PID，直接列出应用 |
+| 调试异常 | 用 Shell 读取 Logcat、系统属性、内存或电池信息 | 不授予完整 Shell 权限就能使用的只读查询，按应用筛选日志 |
+| 文件与安装 | 用 Shell 列出设备目录。Mac 端文件管理支持拖放，应用管理支持安装 APK | 列出存储卷和目录的只读工具，在授权的 Mac 目录与设备之间传输文件，从 Mac 安装 APK |
+| 页面同步 | `wait_for_change` 检测首次层级变化，`wait_for_element` 等待特定控件 | 等待界面在指定时段内持续稳定 |
+| 截图与录屏 | `screenshot` 返回全屏 PNG。小米局部截屏工具只绘制选框。Mac 端可录屏 | 直接返回区域或控件截图，开始、结束并导出录屏 |
+| 打开链接 | `app_start` 启动应用或 Activity，Shell 可发送 Intent | 打开深度链接并核对目标 Activity |
+
+上表区分 DroidDeck 的 MCP 工具和底层能力。涉及 Mac 本地文件的操作可参考 [ADB 主机端命令](https://developer.android.com/tools/adb)，应用信息、控件截图和文件传输可对照 [UIAutomator2 的接口说明](https://github.com/openatx/uiautomator2)。
+
 ## 启动应用并等待界面
 
 将示例包名和 Activity 换成目标应用的实际值。可以先从 `current_app` 读取前台信息。只传 `package` 时，`app_start` 会先解析该包的启动器入口。没有启动器入口时请指定可从外部启动的 `activity`。相对 Activity 名以点开头。`app_wait` 默认等待 5 秒，最长 60 秒。`app_stop` 会强制停止应用，可能丢失未保存的数据。

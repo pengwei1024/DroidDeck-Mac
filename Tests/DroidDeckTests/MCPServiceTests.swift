@@ -93,6 +93,10 @@ struct MCPServiceTests {
         let list = try await rpc("tools/list")["tools"] as! [JSON]
         let names = Set(list.compactMap { $0["name"] as? String })
         try checkCatalog(names)
+        let shell = list.first { $0["name"] as? String == "adb_shell" }!
+        let hints = shell["annotations"] as! [String:Bool]
+        precondition(hints["readOnlyHint"] == false && hints["destructiveHint"] == true)
+        precondition(store.mcp.accessRequest(.shell) == nil)
         precondition(names.isSuperset(of: ["list_devices","current_app","device_info","screenshot","dump_hierarchy",
                                            "find_element","click_element","click","swipe","press","set_text",
                                            "swipe_points","multi_swipe","multi_long_press","select_screenshot_region",
@@ -123,6 +127,7 @@ struct MCPServiceTests {
         precondition(image["data"] as? String == png.base64EncodedString())
         _ = try await call("screenshot", ["serial":"XYZ"], fails: true)
         print("OK  MCP serial pinning, device list, foreground activity, PNG bytes")
+        try await checkShell(store, in:fixture, rpc:rpc, call:call)
         try await checkGestureArguments(rpc)
         try await checkAutomation(in: fixture, multiTouch: multiTouch, call: call)
         try await checkActions(store, rpc: rpc, call: call)
@@ -154,6 +159,68 @@ struct MCPServiceTests {
         store.shutdown()
         precondition(store.mcp.endpoint == nil && store.mcp.activeTool == nil)
         print("PASS  MCP validation, gesture cancellation on disconnect, ping, shutdown")
+    }
+
+    private static func checkShell(_ store: Store, in fixture: URL,
+                                   rpc: (String, JSON, Int?) async throws -> JSON,
+                                   call: (String, JSON, Bool) async throws -> JSON) async throws {
+        let service = store.mcp
+        func run(_ args: JSON, fails: Bool = false) async throws -> JSON {
+            let data = try await call("adb_shell",args,fails)["text"] as! String
+            return try JSONSerialization.jsonObject(with:Data(data.utf8)) as! JSON
+        }
+        let invalid: [JSON] = [
+            [:], ["command":""], ["command":" \n"], ["command":"test\0extra"], ["command":["test"]],
+            ["command":String(repeating:"a",count:16385)], ["command":"test","timeoutMs":true],
+            ["command":"test","timeoutMs":60001], ["command":"test","timeoutMs":0],
+            ["command":"test","maxOutputBytes":0], ["command":"test","maxOutputBytes":262145],
+            ["command":"test","grant":true]
+        ]
+        for args in invalid {
+            _ = try await rpc("tools/call",["name":"adb_shell","arguments":args],-32602)
+        }
+        let command: JSON = ["serial":"ABC","command":"getprop ro.build.version.release"]
+        let denied = try await call("adb_shell",command,true)
+        precondition((denied["text"] as! String).contains("偏好设置") && service.grants.isEmpty)
+        let request = service.accessRequest(.shell)!
+        service.grant(request)
+        _ = try await call("adb_shell",["command":"test","serial":"XYZ"],true)
+        let output = try await run(command)
+        precondition(output["stdout"] as? String == "15\n" && output["stderr"] as? String == "")
+        precondition(output["exitCode"] as? Int == 0 && output["timedOut"] as? Bool == false)
+        let error = try await run(["command":"bad","maxOutputBytes":4],fails:true)
+        precondition(error["stdout"] as? String == "out" && error["stderr"] as? String == "erro")
+        precondition(error["exitCode"] as? Int == 17 && error["truncated"] as? Bool == true)
+        precondition(error["stdoutTruncated"] as? Bool == false && error["stderrTruncated"] as? Bool == true)
+        let timeout = try await run(["command":"slow","timeoutMs":350],fails:true)
+        precondition(timeout["exitCode"] is NSNull && timeout["timedOut"] as? Bool == true)
+        precondition(timeout["stdout"] as? String == "started")
+        print("OK  adb_shell permission, schemas, serial pinning, exit status, truncation and timeout via MCP")
+
+        let marker = fixture.appendingPathComponent("running")
+        for revoke in [true,false] {
+            async let pending = call("adb_shell",["command":"block"],true)
+            for _ in 0..<150 {
+                if FileManager.default.fileExists(atPath:marker.path) { break }
+                try await Task.sleep(for:.milliseconds(10))
+            }
+            precondition(service.isRunningADB && service.activeTool == "adb_shell")
+            try FileManager.default.removeItem(at:marker)
+            _ = try await call("current_app",[:],true)
+            if revoke {
+                service.revoke(.shell)
+                service.grant(request) // Re-enabling must never resume an old call.
+            } else {
+                service.deviceChanged()
+                service.grant(request) // Stale confirmation, even with the same serial.
+            }
+            let result = try await pending
+            precondition((result["text"] as? String)?.contains("取消") == true)
+            precondition(!service.isRunningADB && service.activeTool == nil)
+            precondition((service.grants[.shell] != nil) == revoke)
+        }
+        _ = try await call("adb_shell",command,true)
+        print("OK  adb_shell in-flight revocation, exclusive access and stale confirmation on reconnect")
     }
 
     private static func checkCatalog(_ names: Set<String>) throws {
@@ -342,6 +409,11 @@ struct MCPServiceTests {
         cd "$(dirname "$0")"
         if [[ "${3:-}" == shell ]]; then
             case "$5" in
+              "sh -c 'getprop ro.build.version.release'") echo 15; exit ;;
+              "sh -c 'bad'") printf 'out'; printf 'error' >&2; exit 17 ;;
+              "sh -c 'slow'") printf 'started'; exec sleep 15 ;;
+              "sh -c 'block'") touch running; exec sleep 15 ;;
+              "sh -c "*) exit 91 ;;
               *three_gesture_long_press*) cat setting; exit ;;
               *"dumpsys window displays"*) echo "mCurrentFocus=Window{test u0 $(cat focus)}"; exit ;;
             esac

@@ -44,7 +44,7 @@ struct DroidDeckApp: App {
             return .terminateCancel
         }
         store.shutdown()
-        func stopping() -> Bool { store.recorder != nil || store.mirror != nil || store.mcp.isTouching }
+        func stopping() -> Bool { store.recorder != nil || store.mirror != nil || store.mcp.isTouching || store.mcp.isRunningADB }
         guard stopping() else { return .terminateNow }
         Task {
             for _ in 0..<100 where stopping() {

@@ -18,6 +18,9 @@ final class MCPService: ObservableObject {
     private weak var store: Store?
     private var session = UUID()
     private var deviceGeneration = UUID()
+    @Published private(set) var grants: [ADBPermission: AccessRequest] = [:]
+    private var runningADB: (permission: ADBPermission, task: Task<Object,Error>)?
+    var isRunningADB: Bool { runningADB != nil }
     @Published private(set) var port: UInt16?
     @Published private(set) var failure: String?
     @Published private(set) var starting = false
@@ -68,6 +71,8 @@ final class MCPService: ObservableObject {
 
     func deviceChanged() {
         deviceGeneration = UUID()
+        grants.removeAll()
+        runningADB?.task.cancel()
         stopWatchers()
         multiTouch.stop()
         heldTouch.release { [automation] in automation.stop() }
@@ -83,6 +88,28 @@ final class MCPService: ObservableObject {
     }
 
     typealias Object = [String: Any]
+
+    // Confirmations are local to the app, bound to one connection and never persisted.
+    struct AccessRequest: Equatable {
+        let permission: ADBPermission
+        let device: Device
+        fileprivate let generation: UUID
+    }
+
+    func accessRequest(_ permission: ADBPermission) -> AccessRequest? {
+        guard port != nil, let device = store?.device, device.ready else { return nil }
+        return AccessRequest(permission:permission, device:device, generation:deviceGeneration)
+    }
+
+    func grant(_ request: AccessRequest) {
+        guard request == accessRequest(request.permission) else { return }
+        grants[request.permission] = request
+    }
+
+    func revoke(_ permission: ADBPermission) {
+        grants[permission] = nil
+        if runningADB?.permission == permission { runningADB?.task.cancel() }
+    }
 
     private func handle(_ body: Data) async -> Data? {
         var id: Any = NSNull()
@@ -119,8 +146,7 @@ final class MCPService: ObservableObject {
                   let arguments = (params["arguments"] ?? Object()) as? Object, tool.valid(arguments)
             else { return error(-32602,"Unknown tool or invalid arguments. See tools/list.") }
             do {
-                let result = try await invoke(tool, arguments)
-                return response("result", ["content":[result]])
+                return response("result", try await invoke(tool, arguments))
             } catch {
                 return response("result", ["content":[["type":"text","text":error.localizedDescription]], "isError":true])
             }
@@ -133,7 +159,7 @@ final class MCPService: ObservableObject {
         return n as? Int
     }
 
-    enum ToolGroup { case core, element, touch, device, watcher }
+    enum ToolGroup { case core, element, touch, device, watcher, adb(ADBPermission) }
 
     struct Tool {
         var group = ToolGroup.core
@@ -156,7 +182,9 @@ final class MCPService: ObservableObject {
             ["type":"object","properties":fields,"required":required,"additionalProperties":false]
         }
         var schema: Object {
-            ["name":name, "description":description, "annotations":["readOnlyHint":readOnly], "inputSchema":inputSchema]
+            var hints = ["readOnlyHint":readOnly]
+            if case .adb(.shell) = group { hints["destructiveHint"] = true }
+            return ["name":name, "description":description, "annotations":hints, "inputSchema":inputSchema]
         }
         @MainActor func valid(_ args: Object) -> Bool { valid(args, against: inputSchema) && validate(args) }
 
@@ -205,7 +233,7 @@ final class MCPService: ObservableObject {
         ]
         let groups: [(ToolGroup, [Tool])] = [
             (.core, core), (.element, elementTools), (.touch, touchTools),
-            (.device, deviceTools), (.watcher, watcherTools)
+            (.device, deviceTools), (.watcher, watcherTools), (.adb(.shell), [shellTool])
         ]
         return groups.flatMap { group, tools in tools.map { tool in
             var entry = tool
@@ -293,10 +321,35 @@ final class MCPService: ObservableObject {
         watcherCount = watchers.activeCount
     }
 
-    private static func content(_ value: Any) throws -> Object {
-        if let text = value as? String { return ["type":"text", "text":text] }
-        let data = try JSONSerialization.data(withJSONObject:value, options:[.fragmentsAllowed,.sortedKeys])
-        return ["type":"text", "text":String(decoding:data, as:UTF8.self)]
+    private static func content(_ value: Any, isError: Bool = false) throws -> Object {
+        let text: String
+        if let string = value as? String { text = string }
+        else {
+            let data = try JSONSerialization.data(withJSONObject:value, options:[.fragmentsAllowed,.sortedKeys])
+            text = String(decoding:data, as:UTF8.self)
+        }
+        return ["content":[["type":"text","text":text]],"isError":isError]
+    }
+
+    private func withAccess(_ permission: ADBPermission, _ ctx: ActionContext,
+                            run: @escaping @MainActor () async throws -> Object) async throws -> Object {
+        guard let grant = grants[permission], grant == accessRequest(permission) else {
+            throw Failure("请先在 DroidDeck「偏好设置」中为当前设备开启「\(permission.rawValue)」。")
+        }
+        // Include the wait in the cancellable task. A re-grant must not revive a queued call.
+        let task = Task { try await run() }
+        runningADB = (permission, task)
+        defer { runningADB = nil }
+        do {
+            let reply = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: { task.cancel() }
+            try ctx.check()
+            guard !task.isCancelled, grant == grants[permission] else { throw CancellationError() }
+            return reply
+        } catch is CancellationError {
+            throw Failure("ADB 请求已取消。已发到设备的操作可能仍然生效，请先检查结果。")
+        }
     }
 
     private func invoke(_ tool: Tool, _ args: Object) async throws -> Object {
@@ -326,14 +379,24 @@ final class MCPService: ObservableObject {
         activeTool = name
         defer { activeTool = nil }
         let ctx = context(client, generation: generation, monitor: true)
+        if case .adb(let permission) = tool.group {
+            return try await withAccess(permission, ctx) { try await self.execute(tool, args, ctx, generation) }
+        }
+        return try await execute(tool, args, ctx, generation)
+    }
+
+    private func execute(_ tool: Tool, _ args: Object, _ ctx: ActionContext, _ generation: UUID) async throws -> Object {
         while polling {
             try ctx.check()
             try await Task.sleep(for: .milliseconds(20))
         }
         try ctx.check()
-
+        let name = tool.name, client = ctx.client
         let value: Any
         switch tool.group {
+        case .adb(.shell):
+            let result = try await Self.runShell(args, ctx)
+            return try Self.content(result.payload, isError:result.timedOut || result.exitCode != 0)
         case .element: value = try await Self.runElement(name, args, ctx)
         case .device: value = try await Self.runDevice(name, args, ctx)
         case .touch: value = try await runTouch(name, args, ctx)
@@ -350,7 +413,7 @@ final class MCPService: ObservableObject {
                 let data = try await client.shell(["screencap","-p"])
                 try ctx.check()
                 guard data.starts(with:[137,80,78,71,13,10,26,10]) else { throw Failure("截图失败。") }
-                return ["type":"image","mimeType":"image/png","data":data.base64EncodedString()]
+                return ["content":[["type":"image","mimeType":"image/png","data":data.base64EncodedString()]]]
             case "device_info": value = try await ctx.rpc("deviceInfo")
             case "dump_hierarchy": value = try await ctx.rpc("dumpWindowHierarchy",[args["compressed"] as? Bool ?? false, 50])
             default: throw Failure("未知工具。")

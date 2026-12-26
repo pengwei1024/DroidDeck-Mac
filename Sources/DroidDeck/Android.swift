@@ -10,6 +10,8 @@ struct Device: Identifiable, Hashable {
     let id: String
     let state: String
     let model: String
+    // A quick reconnect may keep the same serial between two scans.
+    var transportID: UInt64? = nil
     var ready: Bool { state == "device" }
     var wireless: Bool { id.contains(":") || id.contains("_adb-tls-connect") }
     var transport: String { wireless ? "Wi-Fi" : (id.hasPrefix("emulator-") ? "模拟器" : "USB") }
@@ -29,7 +31,9 @@ struct Device: Identifiable, Hashable {
                   ["device","unauthorized","authorizing","offline","recovery","sideload","bootloader","rescue"].contains(fields[1]),
                   seen.insert(fields[0]).inserted else { return nil }
             let name = fields.first(where: { $0.hasPrefix("model:") }).map { String($0.dropFirst(6)).replacingOccurrences(of: "_", with: " ") }
-            return Device(id: fields[0], state: fields[1], model: name ?? fields[0])
+            let transportID = fields.dropFirst(2).first { $0.hasPrefix("transport_id:") }
+                .flatMap { UInt64($0.dropFirst("transport_id:".count)) }
+            return Device(id: fields[0], state: fields[1], model: name ?? fields[0], transportID:transportID)
         }
     }
 }

@@ -13,6 +13,8 @@ import Foundation
         let client = Client(tools:tools,serial:"ABC")
         let devices = Device.parse(String(decoding:try await tools.run(["devices","-l"]),as:UTF8.self))
         check(devices.count == 2 && devices[0].model == "Pixel 8" && devices[0].ready && !devices[1].ready, "device selection + unauthorized")
+        let reconnected = Device.parse("ABC device model:Pixel_8 transport_id:2")
+        check(devices[0].transportID == 1 && devices[0] != reconnected.first, "detect reconnect with same serial")
         check(Device.parse("List of devices attached\n").isEmpty,"empty device list")
         check(Activity.parse("topResumedActivity=ActivityRecord{213 u0 org.example/.MainActivity t4}")?.name == "org.example.MainActivity","relative activity")
         check(Activity.parse("mCurrentFocus=Window{ff u0 org.example/org.example.Test$Inner}")?.name == "org.example.Test$Inner","window fallback")

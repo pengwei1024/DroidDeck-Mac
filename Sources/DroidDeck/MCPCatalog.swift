@@ -5,7 +5,7 @@ import Foundation
 enum MCPCatalog {
     enum Category: String, CaseIterable {
         case device = "设备与应用", elements = "控件定位", touch = "触控手势", scroll = "列表滚动"
-        case input = "输入与按键", system = "系统操作", watch = "界面监听"
+        case input = "输入与按键", system = "系统操作", watch = "界面监听", adb = "ADB 调试"
 
         init(tool: MCPService.Tool) {
             switch tool.group {
@@ -14,6 +14,7 @@ enum MCPCatalog {
                 self = ["scroll","scroll_to","fling"].contains(tool.name) ? .scroll : .elements
             case .touch: self = .touch
             case .watcher: self = .watch
+            case .adb: self = .adb
             case .device:
                 switch tool.name {
                 case "app_start","app_stop","app_wait": self = .device
