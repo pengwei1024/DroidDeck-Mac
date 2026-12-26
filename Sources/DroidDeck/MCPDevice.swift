@@ -42,7 +42,7 @@ extension MCPService {
                  ["key":["type":"string","enum":namedKeys.keys.sorted()],"longPress":bool],required:["key"]),
             Tool("press_keycode","Send an Android KeyEvent key code. Choose longPress or an optional metaState modifier mask.",
                  ["keyCode":keyCode,"longPress":bool,"metaState":["type":"integer","minimum":0,"maximum":Int(Int32.max)]],required:["keyCode"]),
-            Tool("key_combination","Press 2–8 distinct Android key codes together, modifiers first. Requires input keycombination on Android.",
+            Tool("key_combination","Press 2–8 distinct Android key codes together, modifiers first. On older devices only modifiers plus one key without a hold are supported, via pressKeyCode and metaState.",
                  ["keyCodes":["type":"array","items":keyCode,"minItems":2,"maxItems":8,"uniqueItems":true],
                   "durationMs":["type":"integer","minimum":0,"maximum":5000]],required:["keyCodes"])
         ]
@@ -118,12 +118,48 @@ extension MCPService {
             guard let codes = args["keyCodes"] as? [Int], Set(codes).count == codes.count else {
                 throw Failure("组合键的按键编码不能重复。")
             }
+            // On Android 11 an unknown input command can exit 0 and print its
+            // error only to stderr. Pick a backend before sending any keys.
+            let help = try await deviceCommand(["input"], context)
+            if lacksKeyCombination(help) {
+                guard (args["durationMs"] as? Int ?? 0) == 0 else {
+                    throw Failure("设备不支持定时组合键。请省略 durationMs，使用修饰键加一个普通键。")
+                }
+                let (key, mask) = try shortcut(codes)
+                try await perform("pressKeyCode",[key,mask])
+                return ["backend":"pressKeyCode","keyCode":key,"metaState":mask,
+                        "note":"设备不支持 input keycombination，已向目标键附加修饰状态，未单独按下修饰键。"] as Object
+            }
             var argv = ["keycombination"]
             if let duration = args["durationMs"] as? Int { argv += ["-t",String(duration)] }
             try await input(argv + codes.map(String.init))
         default: throw Failure("未知设备操作。")
         }
         return "OK"
+    }
+
+    private static func lacksKeyCombination(_ help: String) -> Bool {
+        let commands = help.split(whereSeparator:\.isNewline).compactMap { $0.split(whereSeparator:\.isWhitespace).first }
+        return help.hasPrefix("Usage: input ") && commands.contains("keyevent") &&
+            commands.contains("tap") && !help.contains("keycombination")
+    }
+
+    private static func shortcut(_ codes: [Int]) throws -> (Int, Int) {
+        // Android KeyEvent includes both the directional and universal modifier bits.
+        let modifiers = [
+            57:0x12, 58:0x22,      // Alt
+            59:0x41, 60:0x81,      // Shift
+            113:0x3000, 114:0x5000, // Ctrl
+            117:0x30000, 118:0x50000, // Meta
+            63:0x04, 119:0x08       // Sym, Function
+        ]
+        let masks = codes.dropLast().compactMap { modifiers[$0] }
+        // KEYCODE_NUM (78) is a modifier with no dedicated Android meta mask.
+        guard let key = codes.last, key != 78, modifiers[key] == nil,
+              !masks.isEmpty, masks.count == codes.count - 1 else {
+            throw Failure("设备不支持 input keycombination，仅支持修饰键在前、一个普通键在后的快捷键。")
+        }
+        return (key, masks.reduce(0, |))
     }
 
     private static func deviceCommand(_ argv: [String], _ context: ActionContext, timeout: Double = 10) async throws -> String {

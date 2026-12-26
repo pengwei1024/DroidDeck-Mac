@@ -15,6 +15,7 @@ struct MCPServiceTests {
         var presses: [[TouchPoint]] = []
         var pressDurations: [Int] = []
         var onPress: (() throws -> Void)?
+        var holdBackend = "uinput"
 
         func swipe(_ client: Client, paths: [[TouchPoint]], durationMs: Int, width: Int, height: Int, holdMs: Int) async throws {
             precondition(client.serial == "ABC" && width == 1080 && height == 1920)
@@ -32,7 +33,7 @@ struct MCPServiceTests {
             presses.append(points)
             pressDurations.append(durationMs)
             try onPress?()
-            return "uinput"
+            return holdBackend
         }
 
         func stop() {
@@ -48,9 +49,12 @@ struct MCPServiceTests {
         defer { try? FileManager.default.removeItem(at: fixture) }
         let server = try await startDeviceAgent(in: fixture)
         defer { server.terminate(); server.waitUntilExit() }
+        let suite = "DroidDeckTests-" + UUID().uuidString
+        let preferences = UserDefaults(suiteName:suite)!
+        defer { preferences.removePersistentDomain(forName:suite) }
         let multiTouch = FakeMultiTouch()
         let store = Store(tools: Tools(adb: fixture.appendingPathComponent("adb"), scrcpy: root, assets: root),
-                          mcp: MCPService(multiTouch: multiTouch))
+                          mcp: MCPService(multiTouch: multiTouch, defaults:preferences))
         store.mcp.start(store: store, port: 0)
         defer { store.shutdown() }
         for _ in 0..<200 where store.mcp.starting { try await Task.sleep(for: .milliseconds(10)) }
@@ -96,7 +100,8 @@ struct MCPServiceTests {
         let shell = list.first { $0["name"] as? String == "adb_shell" }!
         let hints = shell["annotations"] as! [String:Bool]
         precondition(hints["readOnlyHint"] == false && hints["destructiveHint"] == true)
-        precondition(store.mcp.accessRequest(.shell) == nil)
+        precondition(store.mcp.shellEnabled)
+        _ = try await call("adb_shell",["command":"test"],fails:true)
         precondition(names.isSuperset(of: ["list_devices","current_app","device_info","screenshot","dump_hierarchy",
                                            "find_element","click_element","click","swipe","press","set_text",
                                            "swipe_points","multi_swipe","multi_long_press","select_screenshot_region",
@@ -127,7 +132,7 @@ struct MCPServiceTests {
         precondition(image["data"] as? String == png.base64EncodedString())
         _ = try await call("screenshot", ["serial":"XYZ"], fails: true)
         print("OK  MCP serial pinning, device list, foreground activity, PNG bytes")
-        try await checkShell(store, in:fixture, rpc:rpc, call:call)
+        try await checkShell(store, preferences:preferences, in:fixture, rpc:rpc, call:call)
         try await checkGestureArguments(rpc)
         try await checkAutomation(in: fixture, multiTouch: multiTouch, call: call)
         try await checkActions(store, rpc: rpc, call: call)
@@ -161,7 +166,7 @@ struct MCPServiceTests {
         print("PASS  MCP validation, gesture cancellation on disconnect, ping, shutdown")
     }
 
-    private static func checkShell(_ store: Store, in fixture: URL,
+    private static func checkShell(_ store: Store, preferences:UserDefaults, in fixture: URL,
                                    rpc: (String, JSON, Int?) async throws -> JSON,
                                    call: (String, JSON, Bool) async throws -> JSON) async throws {
         let service = store.mcp
@@ -180,10 +185,6 @@ struct MCPServiceTests {
             _ = try await rpc("tools/call",["name":"adb_shell","arguments":args],-32602)
         }
         let command: JSON = ["serial":"ABC","command":"getprop ro.build.version.release"]
-        let denied = try await call("adb_shell",command,true)
-        precondition((denied["text"] as! String).contains("偏好设置") && service.grants.isEmpty)
-        let request = service.accessRequest(.shell)!
-        service.grant(request)
         _ = try await call("adb_shell",["command":"test","serial":"XYZ"],true)
         let output = try await run(command)
         precondition(output["stdout"] as? String == "15\n" && output["stderr"] as? String == "")
@@ -208,19 +209,26 @@ struct MCPServiceTests {
             try FileManager.default.removeItem(at:marker)
             _ = try await call("current_app",[:],true)
             if revoke {
-                service.revoke(.shell)
-                service.grant(request) // Re-enabling must never resume an old call.
+                service.shellEnabled = false
+                service.shellEnabled = true // Never resume an old call.
             } else {
                 service.deviceChanged()
-                service.grant(request) // Stale confirmation, even with the same serial.
             }
             let result = try await pending
             precondition((result["text"] as? String)?.contains("取消") == true)
             precondition(!service.isRunningADB && service.activeTool == nil)
-            precondition((service.grants[.shell] != nil) == revoke)
+            precondition(service.shellEnabled)
         }
-        _ = try await call("adb_shell",command,true)
-        print("OK  adb_shell in-flight revocation, exclusive access and stale confirmation on reconnect")
+        _ = try await run(command)
+        service.shellEnabled = false
+        service.deviceChanged()
+        let denied = try await call("adb_shell",command,true)
+        precondition((denied["text"] as! String).contains("偏好设置"))
+        precondition(!MCPService(defaults:preferences).shellEnabled)
+        service.shellEnabled = true
+        precondition(MCPService(defaults:preferences).shellEnabled)
+        _ = try await run(command)
+        print("OK  adb_shell enabled by default, persistent opt-out, exclusive access and cancellation on reconnect")
     }
 
     private static func checkCatalog(_ names: Set<String>) throws {
@@ -304,8 +312,12 @@ struct MCPServiceTests {
         let starts = [270,540,809].map { ["x":$0,"y":768] }
         let expected = [270,540,809].map { TouchPoint(x:$0,y:768) }
         let percentages = [25,50,75].map { ["x":$0,"y":40] }
-        _ = try await call("multi_long_press", ["points":percentages,"unit":"percent","serial":"ABC"], false)
-        _ = try await call("multi_long_press", ["points":starts,"durationMs":1600], false)
+        let native = try await call("multi_long_press", ["points":percentages,"unit":"percent","serial":"ABC"], false)
+        precondition((native["text"] as! String).contains("warning") == false)
+        touch.holdBackend = "scrcpy"
+        let held = try await call("multi_long_press", ["points":starts,"durationMs":1600], false)
+        precondition((held["text"] as! String).contains("三指下滑截屏"))
+        touch.holdBackend = "uinput"
         // Existing clients may encode a hold as three explicitly timed, stationary paths.
         _ = try await call("multi_swipe", ["paths":starts.map { [$0,$0] },"durationMs":1200], false)
         _ = try await call("multi_long_press", ["points":starts,"serial":"XYZ"], true)
@@ -316,7 +328,8 @@ struct MCPServiceTests {
         // A pre-swipe hold must bypass AndroidX's immediate two-pointer gesture.
         let lines = starts.prefix(2).map { [$0,["x":$0["x"]!,"y":1300]] }
         let count = touch.swipes.count
-        _ = try await call("multi_swipe", ["paths":lines,"durationMs":450,"holdMs":850], false)
+        let two = try await call("multi_swipe", ["paths":lines,"durationMs":450,"holdMs":850], false)
+        precondition(two["text"] as? String == "Sent 2-finger swipe")
         let moved = expected.prefix(2).map { [$0,TouchPoint(x:$0.x,y:1300)] }
         precondition(touch.swipes.count == count + 1 && touch.swipes.last == moved)
         precondition(touch.durations.last == 450 && touch.holds.last == 850 && touch.holds.dropLast().allSatisfy { $0 == 0 })
@@ -414,6 +427,7 @@ struct MCPServiceTests {
               "sh -c 'slow'") printf 'started'; exec sleep 15 ;;
               "sh -c 'block'") touch running; exec sleep 15 ;;
               "sh -c "*) exit 91 ;;
+              *three_gesture_down*) echo screen_shot; exit ;;
               *three_gesture_long_press*) cat setting; exit ;;
               *"dumpsys window displays"*) echo "mCurrentFocus=Window{test u0 $(cat focus)}"; exit ;;
             esac
@@ -509,7 +523,8 @@ struct MCPServiceTests {
         _ = try await call("swipe_points", ["points":[a,b,c,d], "durationMs":10], false)
         _ = try await call("pinch_in", [:], false)
         _ = try await call("pinch_out", ["resourceId":"app:id/map","percent":65,"durationMs":500], false)
-        _ = try await call("multi_swipe", ["paths":[[a,b],[c,d],[b,c]]], false)
+        let three = try await call("multi_swipe", ["paths":[[a,b],[c,d],[b,c]]], false)
+        precondition((three["text"] as! String).contains("三指下滑截屏"))
         _ = try await call("multi_swipe", ["paths":[[a,b,c],[c,d]],"durationMs":750], false)
         // U2 rounds movement to zero when a finger travels less than one pixel per step.
         _ = try await call("multi_swipe", ["paths":[[a,b],[c,["x":1060,"y":1910]]]], false)

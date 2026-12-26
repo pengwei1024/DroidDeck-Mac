@@ -14,7 +14,7 @@ enum MCPCatalog {
                 self = ["scroll","scroll_to","fling"].contains(tool.name) ? .scroll : .elements
             case .touch: self = .touch
             case .watcher: self = .watch
-            case .adb: self = .adb
+            case .shell: self = .adb
             case .device:
                 switch tool.name {
                 case "app_start","app_stop","app_wait": self = .device

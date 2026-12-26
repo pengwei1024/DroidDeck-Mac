@@ -8,9 +8,9 @@
 
 `adb_shell` 在 DroidDeck 当前选中的 **Android 设备** 上执行一条非交互式命令。命令由设备上的 `sh` 解释，支持引号、管道和重定向。省略 `adb shell` 前缀。此工具不能执行 Mac 终端命令，也不处理 `adb push`、`adb pull` 或 `adb install` 等主机端操作。
 
-1. 在 Mac 上选择已连接的设备，在「偏好设置」或 `adb_shell` 工具详情中打开 **ADB Shell**，核对设备后确认。本机任何程序在授权期间都可以通过 MCP 读取数据、修改设置或删除文件，请只在可信环境中开启。
+1. 在 Mac 上选择已连接的设备。**ADB Shell 默认开启**，本机程序可以通过 MCP 读取设备数据、修改设置或删除文件。请只在可信环境中使用。
 2. 调用 `list_devices` 确认目标，建议把返回的设备序列号填入 `serial`。以下示例中的序列号仅作演示。
-3. 使用后关闭开关。切换设备、检测到断连、暂停服务或退出应用时，授权也会失效。工具始终显示在列表中，MCP 客户端无法自行开启权限。
+3. 可在「偏好设置」或 `adb_shell` 工具详情中关闭。切换设备、重启服务或应用后仍沿用上次选择。关闭后工具仍显示在列表中，调用会被拒绝。
 
 ```jsonl
 {"name":"adb_shell","arguments":{"command":"getprop ro.build.version.release","serial":"emulator-5554"}}
@@ -30,7 +30,7 @@
 {"stdout":"15\n","stderr":"","exitCode":0,"timedOut":false,"truncated":false,"stdoutTruncated":false,"stderrTruncated":false}
 ```
 
-任一输出超过限制时，`truncated` 和对应流的标记为 `true`。仅适用于文本输出，截屏请使用 `screenshot`。超时会返回 `exitCode: null`。超时或撤销权限会停止本机 ADB 请求，设备上已执行的操作和已启动的后台进程可能仍然生效。请先检查设备状态，再决定是否重试。
+任一输出超过限制时，`truncated` 和对应流的标记为 `true`。仅适用于文本输出，截屏请使用 `screenshot`。超时会返回 `exitCode: null`。超时或关闭开关会停止本机 ADB 请求，设备上已执行的操作和已启动的后台进程可能仍然生效。请先检查设备状态，再决定是否重试。
 
 ## 常见调试任务的支持范围
 
@@ -123,6 +123,8 @@
 
 全静止的 `multi_swipe` 轨迹显式传入至少 100 毫秒的 `durationMs` 也会按长按处理。长按优先使用 Android 内置的 [uinput 测试命令](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/cmds/uinput/README.md) 临时注册触屏，结束后注销。设备缺少该命令或写入权限时使用 scrcpy，部分系统手势可能不识别这种输入。可在返回结果的 `backend` 字段查看本次所用通道。发送按下事件后若回执丢失，服务会尝试释放触点，不会再次执行手势。
 
+在小米 M2012K11AC（Android 11、MIUI 12.5）上，开启「三指下滑截屏」时，系统会在第三个触点按下后取消应用内手势，横滑、上滑和静止长按都会受影响。此时 `multi_swipe` 的文本结果和 `multi_long_press` 的 `warning` 字段会提示可能存在冲突。请核对应用实际响应。需要应用内三指手势时，可手动暂时关闭该快捷手势。DroidDeck 不会自行更改设置或重放手势。
+
 ## 文本输入、按键和系统操作
 
 `set_text` 替换指定控件或当前焦点框的文本，空字符串可清空。`append_text` 读取原内容再追加，适用于可读的普通文本框。这两个工具直接请求控件写入，不会先点击控件。如需接着发送按键，可用 `focused:true` 确认焦点或先点击输入框。`insert_text` 使用手机剪贴板在光标处插入或替换选区，**会覆盖手机剪贴板**。`get_clipboard`、`set_clipboard`、`paste_clipboard` 分别读取、写入和粘贴手机剪贴板。设备限制读取时，插入会因无法确认写入而终止。
@@ -134,11 +136,11 @@
 {"name":"editor_action","arguments":{"action":"search"}}
 {"name":"press","arguments":{"key":"volume_up","longPress":true}}
 {"name":"press_keycode","arguments":{"keyCode":66}}
-{"name":"key_combination","arguments":{"keyCodes":[113,29],"durationMs":100}}
+{"name":"key_combination","arguments":{"keyCodes":[113,29]}}
 ```
 
 - `editor_action` 支持 `go`、`search`、`send`、`next`、`done`、`previous`。设备须已选用 [UIAutomator2 AdbKeyboard](https://github.com/openatx/uiautomator2/blob/master/uiautomator2/_input.py)。DroidDeck 不会自动安装或切换输入法。普通回车可用 `press` 的 `enter`。
-- `press` 支持 `power`、`camera`、`home`、`back` 等常用按键。`press_keycode` 可指定 `metaState` 或 `longPress`。`key_combination` 按修饰键在前的顺序传 2–8 个不同的 Android 键码，依赖设备的 `input keycombination` 命令。
+- `press` 支持 `power`、`camera`、`home`、`back` 等常用按键。`press_keycode` 可指定 `metaState` 或 `longPress`。`key_combination` 按修饰键在前的顺序传 2–8 个不同的 Android 键码，支持 `input keycombination` 的设备可指定 `durationMs`。部分旧系统只支持修饰键加一个普通按键。此时请省略时长，DroidDeck 会用 `pressKeyCode` 传递修饰状态，结果中的 `backend` 会注明此方式。
 - `open_notification` 打开通知栏，`open_quick_settings` 打开快捷设置。`screen_on` 亮屏但不会解锁，`screen_off` 息屏。`set_orientation` 的 `orientation` 可取 `natural`、`left` 或 `right`。`freeze_rotation` 传 `{"freeze":true}` 锁定当前方向，传 `false` 允许自动旋转。
 
 ## 自动处理弹窗与监听界面

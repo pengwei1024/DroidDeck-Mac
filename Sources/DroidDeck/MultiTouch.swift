@@ -318,16 +318,24 @@ private struct AndroidLongPress {
         @Sendable func waitFor(_ token: String) async throws {
             let deadline = ContinuousClock.now + .seconds(3)
             var reply = Data()
-            while .now < deadline && reply.count < 4096 {
+            var received = 0
+            while .now < deadline && received < 4096 {
                 try Task.checkCancellation()
                 var request = pollfd(fd:fd, events:Int16(POLLIN), revents:0)
                 if poll(&request, 1, 0) > 0 {
                     var bytes = [UInt8](repeating:0,count:1024)
                     let count = Darwin.read(fd,&bytes,bytes.count)
                     if count <= 0 { break }
+                    received += count
                     reply.append(contentsOf:bytes.prefix(count))
-                    if let json = try? JSONSerialization.jsonObject(with:reply) as? [String:Any],
-                       json["syncToken"] as? String == token { return }
+                    // Cancellation can leave the DOWN acknowledgement in the pipe.
+                    // uinput emits flat sync records, sometimes without newlines.
+                    while let end = reply.firstIndex(of: 0x7D) {
+                        let record = reply[...end]
+                        reply.removeSubrange(...end)
+                        if let json = try? JSONSerialization.jsonObject(with:record) as? [String:Any],
+                           json["syncToken"] as? String == token { return }
+                    }
                 } else {
                     try await Task.sleep(for:.milliseconds(10))
                 }

@@ -18,9 +18,15 @@ final class MCPService: ObservableObject {
     private weak var store: Store?
     private var session = UUID()
     private var deviceGeneration = UUID()
-    @Published private(set) var grants: [ADBPermission: AccessRequest] = [:]
-    private var runningADB: (permission: ADBPermission, task: Task<Object,Error>)?
-    var isRunningADB: Bool { runningADB != nil }
+    private let defaults: UserDefaults
+    private var shellTask: Task<Object,Error>?
+    var isRunningADB: Bool { shellTask != nil }
+    @Published var shellEnabled: Bool {
+        didSet {
+            defaults.set(shellEnabled, forKey:"mcpShellEnabled")
+            if !shellEnabled { shellTask?.cancel() }
+        }
+    }
     @Published private(set) var port: UInt16?
     @Published private(set) var failure: String?
     @Published private(set) var starting = false
@@ -35,7 +41,9 @@ final class MCPService: ObservableObject {
         return port == nil ? "已暂停" : "运行中"
     }
 
-    init(multiTouch: MultiTouchDriving? = nil) {
+    init(multiTouch: MultiTouchDriving? = nil, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.shellEnabled = defaults.object(forKey:"mcpShellEnabled") as? Bool ?? true
         self.multiTouch = multiTouch ?? MultiTouch()
         self.automation = Uiautomator { [heldTouch] in heldTouch.isRunning }
     }
@@ -43,7 +51,7 @@ final class MCPService: ObservableObject {
     func start(store: Store, port requestedPort: UInt16? = nil) {
         guard port == nil, !starting else { return }
         self.store = store
-        let saved = UInt16(exactly: UserDefaults.standard.integer(forKey:"mcpPort")) ?? 0
+        let saved = UInt16(exactly: defaults.integer(forKey:"mcpPort")) ?? 0
         let requested = requestedPort ?? (saved >= 1024 ? saved : Self.defaultPort)
         let token = UUID()
         session = token
@@ -71,8 +79,7 @@ final class MCPService: ObservableObject {
 
     func deviceChanged() {
         deviceGeneration = UUID()
-        grants.removeAll()
-        runningADB?.task.cancel()
+        shellTask?.cancel()
         stopWatchers()
         multiTouch.stop()
         heldTouch.release { [automation] in automation.stop() }
@@ -88,28 +95,6 @@ final class MCPService: ObservableObject {
     }
 
     typealias Object = [String: Any]
-
-    // Confirmations are local to the app, bound to one connection and never persisted.
-    struct AccessRequest: Equatable {
-        let permission: ADBPermission
-        let device: Device
-        fileprivate let generation: UUID
-    }
-
-    func accessRequest(_ permission: ADBPermission) -> AccessRequest? {
-        guard port != nil, let device = store?.device, device.ready else { return nil }
-        return AccessRequest(permission:permission, device:device, generation:deviceGeneration)
-    }
-
-    func grant(_ request: AccessRequest) {
-        guard request == accessRequest(request.permission) else { return }
-        grants[request.permission] = request
-    }
-
-    func revoke(_ permission: ADBPermission) {
-        grants[permission] = nil
-        if runningADB?.permission == permission { runningADB?.task.cancel() }
-    }
 
     private func handle(_ body: Data) async -> Data? {
         var id: Any = NSNull()
@@ -159,7 +144,7 @@ final class MCPService: ObservableObject {
         return n as? Int
     }
 
-    enum ToolGroup { case core, element, touch, device, watcher, adb(ADBPermission) }
+    enum ToolGroup { case core, element, touch, device, watcher, shell }
 
     struct Tool {
         var group = ToolGroup.core
@@ -183,7 +168,7 @@ final class MCPService: ObservableObject {
         }
         var schema: Object {
             var hints = ["readOnlyHint":readOnly]
-            if case .adb(.shell) = group { hints["destructiveHint"] = true }
+            if case .shell = group { hints["destructiveHint"] = true }
             return ["name":name, "description":description, "annotations":hints, "inputSchema":inputSchema]
         }
         @MainActor func valid(_ args: Object) -> Bool { valid(args, against: inputSchema) && validate(args) }
@@ -233,7 +218,7 @@ final class MCPService: ObservableObject {
         ]
         let groups: [(ToolGroup, [Tool])] = [
             (.core, core), (.element, elementTools), (.touch, touchTools),
-            (.device, deviceTools), (.watcher, watcherTools), (.adb(.shell), [shellTool])
+            (.device, deviceTools), (.watcher, watcherTools), (.shell, [shellTool])
         ]
         return groups.flatMap { group, tools in tools.map { tool in
             var entry = tool
@@ -331,21 +316,21 @@ final class MCPService: ObservableObject {
         return ["content":[["type":"text","text":text]],"isError":isError]
     }
 
-    private func withAccess(_ permission: ADBPermission, _ ctx: ActionContext,
-                            run: @escaping @MainActor () async throws -> Object) async throws -> Object {
-        guard let grant = grants[permission], grant == accessRequest(permission) else {
-            throw Failure("请先在 DroidDeck「偏好设置」中为当前设备开启「\(permission.rawValue)」。")
+    private func withShellAccess(_ ctx: ActionContext,
+                                 run: @escaping @MainActor () async throws -> Object) async throws -> Object {
+        guard shellEnabled else {
+            throw Failure("ADB Shell 已关闭，可在 DroidDeck「偏好设置」中开启。")
         }
-        // Include the wait in the cancellable task. A re-grant must not revive a queued call.
+        // Include the wait in the cancellable task. Re-enabling Shell must not revive a queued call.
         let task = Task { try await run() }
-        runningADB = (permission, task)
-        defer { runningADB = nil }
+        shellTask = task
+        defer { shellTask = nil }
         do {
             let reply = try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: { task.cancel() }
             try ctx.check()
-            guard !task.isCancelled, grant == grants[permission] else { throw CancellationError() }
+            guard !task.isCancelled, shellEnabled else { throw CancellationError() }
             return reply
         } catch is CancellationError {
             throw Failure("ADB 请求已取消。已发到设备的操作可能仍然生效，请先检查结果。")
@@ -379,8 +364,8 @@ final class MCPService: ObservableObject {
         activeTool = name
         defer { activeTool = nil }
         let ctx = context(client, generation: generation, monitor: true)
-        if case .adb(let permission) = tool.group {
-            return try await withAccess(permission, ctx) { try await self.execute(tool, args, ctx, generation) }
+        if case .shell = tool.group {
+            return try await withShellAccess(ctx) { try await self.execute(tool, args, ctx, generation) }
         }
         return try await execute(tool, args, ctx, generation)
     }
@@ -394,7 +379,7 @@ final class MCPService: ObservableObject {
         let name = tool.name, client = ctx.client
         let value: Any
         switch tool.group {
-        case .adb(.shell):
+        case .shell:
             let result = try await Self.runShell(args, ctx)
             return try Self.content(result.payload, isError:result.timedOut || result.exitCode != 0)
         case .element: value = try await Self.runElement(name, args, ctx)

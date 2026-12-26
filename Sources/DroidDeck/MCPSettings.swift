@@ -8,8 +8,8 @@ struct MCPIndicator: View {
                 .frame(width:7,height:7)
             Text("MCP").fontWeight(.medium)
             Text(service.status).lineLimit(1).foregroundColor(.muted)
-            if service.grants[.shell] != nil {
-                Image(systemName:"terminal.fill").foregroundColor(.ruby).help("已允许本机程序执行 ADB Shell 命令")
+            if service.port != nil && service.shellEnabled {
+                Image(systemName:"terminal.fill").foregroundColor(.muted).help("已允许本机程序执行 ADB Shell 命令")
             }
         }.font(.system(size:12)).frame(maxWidth:.infinity,alignment:.leading)
     }
@@ -57,11 +57,7 @@ struct MCPSettings: View {
             if let error = service.failure {
                 Text(error).foregroundColor(.ruby).textSelection(.enabled)
             }
-            if service.port != nil {
-                ForEach(MCPService.ADBPermission.allCases, id:\.self) { permission in
-                    MCPPermissionRow(service:service, permission:permission)
-                }
-            }
+            MCPShellToggle(service:service)
             if service.watcherCount > 0 {
                 HStack {
                     Label("已启用 \(service.watcherCount) 个界面监听，弹窗规则可自动点击控件。", systemImage:"eye")
@@ -93,36 +89,18 @@ struct MCPSettings: View {
     }
 }
 
-struct MCPPermissionRow: View {
-    @EnvironmentObject private var store: Store
+struct MCPShellToggle: View {
     @ObservedObject var service: MCPService
-    let permission: MCPService.ADBPermission
-    @State private var pending: MCPService.AccessRequest?
-
     var body: some View {
-        let enabled = service.grants[permission] != nil
         HStack(spacing:12) {
-            Image(systemName:"terminal").font(.system(size:18))
-                .foregroundColor(enabled ? .ruby : .muted)
+            Image(systemName:"terminal").font(.system(size:18)).foregroundColor(.muted)
             VStack(alignment:.leading,spacing:4) {
-                Text(permission.rawValue).fontWeight(.semibold)
-                Text(service.port == nil ? "请先在偏好设置中启动 MCP 服务。" :
-                     store.ready ? "允许本机程序在当前设备执行任意命令。仅本次连接有效。" : "连接并选择已授权的设备后可开启。")
+                Text("ADB Shell").fontWeight(.semibold)
+                Text("开启后，本机程序可通过 MCP 在当前设备上执行命令，包括修改设置和删除文件。")
                     .font(.system(size:12)).foregroundColor(.muted).fixedSize(horizontal:false,vertical:true)
             }
             Spacer()
-            Toggle(permission.rawValue, isOn:Binding(get:{ enabled }, set:{ value in
-                if value { pending = service.accessRequest(permission) }
-                else { service.revoke(permission) }
-            })).toggleStyle(.switch).labelsHidden().disabled(!store.ready || service.port == nil)
-        }
-        .alert("允许本机程序使用 \(permission.rawValue)？", isPresented:Binding(
-            get:{ pending != nil }, set:{ if !$0 { pending = nil } }
-        ), presenting:pending) { request in
-            Button("取消",role:.cancel) {}
-            Button("允许本次连接",role:.destructive) { service.grant(request) }
-        } message: { request in
-            Text("\(request.device.model) · \(request.device.id)\n这台 Mac 上的任何程序都能通过 MCP 读取设备数据、修改设置或删除文件，无需再次确认。切换设备、断开连接或暂停 MCP 时会撤销授权。已执行的命令无法撤回。")
+            Toggle("ADB Shell",isOn:$service.shellEnabled).toggleStyle(.switch).labelsHidden()
         }
     }
 }

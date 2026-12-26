@@ -46,7 +46,17 @@ struct MCPDeviceTests {
             else:
                 print('topResumedActivity=ActivityRecord{123 u0 org.example/.Main t25}')
         elif a[0] == 'input':
-            if mode == 'old': print('Usage: input ...')
+            if mode == 'old':
+                print('Usage: input ...')
+            elif len(a) == 1:
+                print('Usage: input [<source>] [-d DISPLAY_ID] <command> [<arg>...]')
+                print('      keyevent [--longpress] <key code number or name>')
+                print('      tap <x> <y>')
+                if mode != 'legacyInput': print('      keycombination [-t durationms] <key code>...')
+            elif mode == 'legacyInput':
+                print('Error: Error: Unknown command: keycombination',file=sys.stderr)
+            elif mode == 'denied':
+                sys.exit('Input denied')
         elif a[0] == 'settings':
             assert a[1:] == ['--user','current','get','secure','default_input_method']
             packages = {'other':'com.other/.AdbKeyboard', 'latest':'com.github.uiautomator2/.AdbKeyboard'}
@@ -175,13 +185,36 @@ struct MCPDeviceTests {
         precondition(calls.last?.0 == "pressKeyCode" && calls.last?.1 as? [Int] == [31,4096])
         try await invoke("press",["key":"volume_down","longPress":true])
         precondition(commands().last == "input keyevent --longpress 25")
+        let beforeChords = calls.count
         try await invoke("key_combination",["keyCodes":[113,29],"durationMs":150])
-        precondition(commands().last == "input keycombination -t 150 113 29")
+        precondition(commands().suffix(2) == ["input","input keycombination -t 150 113 29"])
         try await fails("press_keycode",["keyCode":8,"metaState":2,"longPress":true])
         try await fails("key_combination",["keyCodes":[31,31]])
         try mode("old")
         try await fails("key_combination",["keyCodes":[113,29]])
+        try mode("denied")
+        try await fails("key_combination",["keyCodes":[113,29]])
+        precondition(commands().suffix(2) == ["input","input keycombination 113 29"] && calls.count == beforeChords)
         print("OK  orientation, screen, notification, key codes, long press and chords")
+
+        try mode("legacyInput")
+        let beforeLegacy = commands().count
+        let shortcut = try await invoke("key_combination",["keyCodes":[113,29]]) as! JSON
+        precondition(shortcut["backend"] as? String == "pressKeyCode" && shortcut["metaState"] as? Int == 0x3000)
+        precondition(calls.last?.0 == "pressKeyCode" && calls.last?.1 as? [Int] == [29,0x3000])
+        try await invoke("key_combination",["keyCodes":[114,59,58,117,31],"durationMs":0])
+        precondition(calls.last?.1 as? [Int] == [31,0x35063])
+        try await fails("key_combination",["keyCodes":[113,29],"durationMs":110])
+        for unsupported in [[113,114],[29,113],[29,30],[113,29,30],[78,29],[113,78]] {
+            try await fails("key_combination",["keyCodes":unsupported])
+        }
+        precondition(calls.count == beforeChords + 2)
+        reject = "pressKeyCode"
+        try await fails("key_combination",["keyCodes":[113,29]])
+        reject = nil
+        precondition(calls.count == beforeChords + 3)
+        precondition(commands().dropFirst(beforeLegacy).allSatisfy { $0 == "input" })
+        print("OK  legacy shortcuts use one key plus meta state, reject holds and never replay")
 
         try mode("other")
         try await fails("editor_action",["action":"done"])

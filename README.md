@@ -137,10 +137,10 @@ url = "http://127.0.0.1:17890/mcp"
 | 多指长按与局部截屏 | `multi_long_press`、`select_screenshot_region` |
 | 输入与剪贴板 | `set_text`、`append_text`、`insert_text`、`editor_action`、`get_clipboard`、`set_clipboard`、`paste_clipboard` |
 | 按键与系统 | `press`、`press_keycode`、`key_combination`、`open_notification`、`open_quick_settings`、`screen_on`、`screen_off`、`set_orientation`、`freeze_rotation`、`get_toast` |
-| ADB 调试 | [`adb_shell`](MCP.md#adb-shell)（默认关闭，按设备临时授权） |
+| ADB 调试 | [`adb_shell`](MCP.md#adb-shell)（默认开启，可在偏好设置中关闭） |
 | 弹窗与界面变化 | `watch_popup`、`watch_ui`、`wait_for_change`、`list_watchers`、`stop_watcher` |
 
-需要在 Android 上执行命令时，在「偏好设置」或「MCP 能力 → ADB 调试 → 执行 Android Shell 命令」中开启 **ADB Shell**。本机任何程序都能在授权期间通过 MCP 执行命令，包括修改设置和删除文件。用完请关闭。切换设备、检测到断连、暂停服务或退出都会撤销授权。
+**ADB Shell 默认开启。** 运行 MCP 时，本机程序可以通过 `adb_shell` 在当前 Android 设备上执行命令，包括修改设置和删除文件。可在「偏好设置」或工具详情页关闭，切换设备或重启后仍保留选择。
 
 控件可用文字、资源 ID、包名、正则表达式、父子或兄弟关系和状态组合定位，也可以按原始 UI 层级使用 XPath。弹窗自动点击需要显式注册，默认 30 秒内只触发一次。在 MCP 设置中可停止全部监听。暂停 MCP、切换设备或退出应用会清除规则。
 

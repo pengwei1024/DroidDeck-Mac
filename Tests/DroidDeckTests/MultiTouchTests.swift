@@ -61,12 +61,17 @@ struct MultiTouchTests {
                 assert down[3+18*i:15+18*i]==[3,47,i,3,57,i+1,3,53,x,3,54,y]
             log('down')
             begin=time.monotonic()
-            reply('down')
+            if mode=='nativeCancel':
+                # Deliver the outstanding DOWN together with the release ack.
+                assert command('sync')['syncToken']=='down'
+            else: reply('down')
             command('updateTimeBase')
             assert command('inject')['events']==[1,330,0,3,47,0,3,57,-1,3,47,1,3,57,-1,3,47,2,3,57,-1,0,0,0]
             assert command('delay')['duration']>0
             if mode=='native': assert time.monotonic()-begin>=0.19
             log('up')
+            if mode=='nativeCancel':
+                print(json.dumps({'reason':'sync','id':1,'syncToken':'down'}),end='')
             if mode != 'nativeLost': reply('released')
             sys.exit()
         if op == 'push':

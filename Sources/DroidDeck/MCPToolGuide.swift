@@ -64,10 +64,10 @@ extension MCPService {
             ["source":["text":"一月"],"target":["text":"三月"],"durationMs":600]),
         "swipe_points": .init("沿轨迹滑动", "单指依次滑过 2 到 32 个坐标点，移动过程中保持接触。",
             ["unit":"percent","points":[["x":20,"y":60],["x":50,"y":35],["x":80,"y":60]],"durationMs":500]),
-        "multi_swipe": .init("多指滑动", "支持双指、三指等 2 到 10 指手势。每根手指从不同起点同时滑动，可先按住再移动。",
+        "multi_swipe": .init("多指滑动", "支持双指、三指等 2 到 10 指手势。每根手指从不同起点同时滑动，可先按住再移动。MIUI 12.5 的三指下滑截屏可能拦截应用内三指手势。",
             ["unit":"percent","paths":[[["x":30,"y":50],["x":30,"y":65]],[["x":70,"y":50],["x":70,"y":65]]],
              "holdMs":600,"durationMs":350]),
-        "multi_long_press": .init("多指长按", "同时按住 2 到 10 个不同位置，保持静止后一起抬起。默认长按 1 秒，示例为三指长按。",
+        "multi_long_press": .init("多指长按", "同时按住 2 到 10 个不同位置，保持静止后一起抬起。默认长按 1 秒，示例为三指长按。MIUI 12.5 的三指下滑截屏可能拦截应用内三指手势。",
             ["unit":"percent","points":[["x":31,"y":34],["x":50,"y":33],["x":69,"y":34]],"durationMs":1100]),
         "select_screenshot_region": .init("局部截屏选框", "需在小米手机上开启三指长按局部截屏。触发后拖出矩形选框，不会保存或分享。",
             ["unit":"percent","x1":12.5,"y1":38,"x2":61,"y2":49.5,"holdMs":1100,"durationMs":500]),
@@ -116,8 +116,8 @@ extension MCPService {
             ["key":"back"]),
         "press_keycode": .init("发送按键码", "发送 Android 键码。可选长按或附加修饰键状态，两者不能同时使用。",
             ["keyCode":22]),
-        "key_combination": .init("发送组合键", "同时按下 2 到 8 个不同的 Android 按键，修饰键排在前面。设备需支持组合键。",
-            ["keyCodes":[113,29],"durationMs":100]),
+        "key_combination": .init("发送组合键", "同时按下 2 到 8 个不同的 Android 按键，修饰键排在前面。旧系统可省略时长，使用修饰键加一个普通按键。",
+            ["keyCodes":[113,29]]),
 
         // 界面监听
         "watch_popup": .init("自动处理弹窗", "满足条件后自动点击目标控件，默认只触发一次。建议指定包名，避免误点其他应用。",

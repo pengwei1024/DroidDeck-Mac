@@ -1,13 +1,9 @@
 import Foundation
 
 extension MCPService {
-    enum ADBPermission: String, CaseIterable {
-        case shell = "ADB Shell"
-    }
-
     static var shellTool: Tool {
         Tool("adb_shell",
-             "Run a shell command on the selected Android device. Requires ADB Shell access in DroidDeck settings. May change or delete data. Returns stdout, stderr, exitCode, timedOut and truncation flags. Do not retry automatically.",
+             "Run a shell command on the selected Android device. Enabled by default. Can be disabled in DroidDeck settings. May change or delete data. Returns stdout, stderr, exitCode, timedOut and truncation flags. Do not retry automatically.",
              ["command":["type":"string","minLength":1,"maxLength":16384,
                          "description":"Android shell command, up to 16384 UTF-8 bytes. Omit the adb shell prefix."],
               "timeoutMs":["type":"integer","minimum":1,"maximum":60000,"default":10000],

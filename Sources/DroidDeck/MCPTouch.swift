@@ -147,7 +147,10 @@ extension MCPService {
             } else {
                 try context.check()
                 try await multiTouch.swipe(context.client, paths:paths, durationMs:duration, width:size.width, height:size.height, holdMs:hold)
-                return name == "multi_swipe" ? "Sent \(paths.count)-finger swipe" : "OK"
+                guard name == "multi_swipe" else { return "OK" }
+                let message = "Sent \(paths.count)-finger swipe"
+                if let warning = await threeFingerWarning(paths.count, context) { return message + ". " + warning }
+                return message
             }
         case "double_click","touch_down":
             let screen = try await display()
@@ -198,7 +201,26 @@ extension MCPService {
         try context.check()
         let backend = try await multiTouch.longPress(context.client, points:points, durationMs:duration,
                                                     width:screen.width, height:screen.height, rotation:screen.rotation ?? 0)
-        return ["fingers":points.count,"durationMs":duration,"backend":backend]
+        var result: Object = ["fingers":points.count,"durationMs":duration,"backend":backend]
+        if backend == "scrcpy", let warning = await threeFingerWarning(points.count, context) {
+            result["warning"] = warning
+        }
+        return result
+    }
+
+    // scrcpy confirms dispatch, but MIUI may then send ACTION_CANCEL to the app.
+    // Read the shortcut only on affected systems. Never change it or replay input.
+    private func threeFingerWarning(_ count: Int, _ context: ActionContext) async -> String? {
+        guard count == 3, (try? context.check()) != nil else { return nil }
+        let check = #"""
+        if [ "$(getprop ro.miui.ui.version.name)" = V125 ] && [ "$(getprop ro.build.version.sdk)" = 30 ]; then
+          settings get system three_gesture_down
+        fi
+        """#
+        guard let data = try? await context.client.shell(["sh","-c",check],timeout:1.5),
+              String(decoding:data,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines) == "screen_shot"
+        else { return nil }
+        return "MIUI 的「三指下滑截屏」可能拦截应用内三指手势。请检查实际效果，必要时手动关闭该快捷手势。"
     }
 
     private func selectRegion(_ args: Object, screen: TouchDisplay, percent: Bool, context: ActionContext) async throws -> Object {
