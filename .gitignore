@@ -89,7 +89,19 @@ adbkey.pub
 logcat*.txt
 DroidDeck-*.png
 
-# Only include the two demo images reviewed for publication.
+# Only include reviewed screenshots made with demo data.
 /images/*
 !/images/overview-light.png
 !/images/overview-dark.png
+!/images/files-light.png
+!/images/files-dark.png
+!/images/mcp-light.png
+!/images/mcp-dark.png
+!/images/apps-light.png
+!/images/apps-dark.png
+!/images/logs-light.png
+!/images/logs-dark.png
+!/images/properties-light.png
+!/images/properties-dark.png
+!/images/settings-light.png
+!/images/settings-dark.png

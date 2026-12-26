@@ -9,7 +9,60 @@
   <img src="images/overview-light.png" alt="DroidDeck 设备概览，展示设备信息、截图、录屏、交互投屏、前台应用和设备按键" width="100%">
 </picture>
 
-*预览使用模拟设备和示例包名。*
+## 界面预览
+
+截图使用模拟设备和示例数据。点击「浅色」或「深色」查看对应的高清原图。
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="images/files-dark.png">
+        <img src="images/files-light.png" alt="SD 卡的 Pictures 目录中已选中两张照片，可直接下载或拖到 Finder" width="100%">
+      </picture><br>
+      <strong>文件管理</strong> · 从 SD 卡批量下载照片　<a href="images/files-light.png">浅色</a> / <a href="images/files-dark.png">深色</a>
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="images/mcp-dark.png">
+        <img src="images/mcp-light.png" alt="MCP 工具列表中选中局部截屏选框，右侧显示调用示例和输入参数" width="100%">
+      </picture><br>
+      <strong>MCP 能力</strong> · 查看三指截屏选框示例　<a href="images/mcp-light.png">浅色</a> / <a href="images/mcp-dark.png">深色</a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="images/apps-dark.png">
+        <img src="images/apps-light.png" alt="第三方应用列表标出了前台应用，并提供启动、停止和打开私有目录的操作" width="100%">
+      </picture><br>
+      <strong>应用管理</strong> · 查找前台应用　<a href="images/apps-light.png">浅色</a> / <a href="images/apps-dark.png">深色</a>
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="images/logs-dark.png">
+        <img src="images/logs-light.png" alt="按级别查看应用导出照片时的日志，橙色高亮同名文件警告" width="100%">
+      </picture><br>
+      <strong>设备日志</strong> · 筛选 Logcat 记录　<a href="images/logs-light.png">浅色</a> / <a href="images/logs-dark.png">深色</a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="images/properties-dark.png">
+        <img src="images/properties-light.png" alt="系统属性列表用锁和铅笔图标区分只读属性与可编辑属性" width="100%">
+      </picture><br>
+      <strong>系统属性</strong> · 查看只读和可编辑属性　<a href="images/properties-light.png">浅色</a> / <a href="images/properties-dark.png">深色</a>
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="images/settings-dark.png">
+        <img src="images/settings-light.png" alt="偏好设置中的 MCP 服务地址、文件保存目录、投屏与录屏选项" width="100%">
+      </picture><br>
+      <strong>偏好设置</strong> · 复制 MCP 配置　<a href="images/settings-light.png">浅色</a> / <a href="images/settings-dark.png">深色</a>
+    </td>
+  </tr>
+</table>
 
 ## 功能
 
