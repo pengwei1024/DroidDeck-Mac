@@ -115,7 +115,7 @@ struct SettingsView: View {
                 HStack(spacing:14) {
                     BrandIcon().frame(width:52,height:52)
                     VStack(alignment:.leading,spacing:5) {
-                        Text("DroidDeck  1.1").heading()
+                        Text("DroidDeck  \(MCPService.appVersion)").heading()
                         Text("Apple Silicon    ·    ADB    ·    scrcpy 5.1").foregroundColor(.muted)
                     }
                     Spacer()

@@ -4,6 +4,43 @@ import Foundation
 struct MCPServiceTests {
     typealias JSON = [String: Any]
 
+    @MainActor
+    private final class FakeMultiTouch: MultiTouchDriving {
+        var waitForStop = false
+        private var pending: CheckedContinuation<Void, Error>?
+        var isRunning: Bool { pending != nil }
+        var swipes: [[[TouchPoint]]] = []
+        var durations: [Int] = []
+        var holds: [Int] = []
+        var presses: [[TouchPoint]] = []
+        var pressDurations: [Int] = []
+        var onPress: (() throws -> Void)?
+
+        func swipe(_ client: Client, paths: [[TouchPoint]], durationMs: Int, width: Int, height: Int, holdMs: Int) async throws {
+            precondition(client.serial == "ABC" && width == 1080 && height == 1920)
+            swipes.append(paths)
+            durations.append(durationMs)
+            holds.append(holdMs)
+            if waitForStop {
+                try await withCheckedThrowingContinuation { pending = $0 }
+            }
+        }
+
+        func longPress(_ client: Client, points: [TouchPoint], durationMs: Int, width: Int, height: Int,
+                       rotation: Int) async throws -> String {
+            precondition(client.serial == "ABC" && width == 1080 && height == 1920 && rotation == 0)
+            presses.append(points)
+            pressDurations.append(durationMs)
+            try onPress?()
+            return "uinput"
+        }
+
+        func stop() {
+            pending?.resume(throwing: CancellationError())
+            pending = nil
+        }
+    }
+
     static func main() async throws {
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let fixture = root.appendingPathComponent("mcp-u2-" + UUID().uuidString)
@@ -11,7 +48,9 @@ struct MCPServiceTests {
         defer { try? FileManager.default.removeItem(at: fixture) }
         let server = try await startDeviceAgent(in: fixture)
         defer { server.terminate(); server.waitUntilExit() }
-        let store = Store(tools: Tools(adb: fixture.appendingPathComponent("adb"), scrcpy: root, assets: root))
+        let multiTouch = FakeMultiTouch()
+        let store = Store(tools: Tools(adb: fixture.appendingPathComponent("adb"), scrcpy: root, assets: root),
+                          mcp: MCPService(multiTouch: multiTouch))
         store.mcp.start(store: store, port: 0)
         defer { store.shutdown() }
         for _ in 0..<200 where store.mcp.starting { try await Task.sleep(for: .milliseconds(10)) }
@@ -53,8 +92,19 @@ struct MCPServiceTests {
         _ = try await post(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8), status: 202)
         let list = try await rpc("tools/list")["tools"] as! [JSON]
         let names = Set(list.compactMap { $0["name"] as? String })
+        try checkCatalog(names)
         precondition(names.isSuperset(of: ["list_devices","current_app","device_info","screenshot","dump_hierarchy",
-                                           "find_element","click_element","click","swipe","press","set_text"]))
+                                           "find_element","click_element","click","swipe","press","set_text",
+                                           "swipe_points","multi_swipe","multi_long_press","select_screenshot_region",
+                                           "pinch_in","pinch_out"]))
+        precondition(names.isSuperset(of: [
+            "find_elements","count_elements","long_click_element","element_exists","wait_for_element","wait_until_gone",
+            "click_if_exists","scroll_to","scroll","fling","app_start","app_stop","app_wait","get_clipboard",
+            "set_clipboard","paste_clipboard","get_toast","append_text","insert_text","editor_action","open_notification",
+            "open_quick_settings","screen_on","screen_off","set_orientation","freeze_rotation","press_keycode","key_combination",
+            "double_click","drag","drag_to","touch_down","touch_move","touch_up","watch_popup","watch_ui",
+            "list_watchers","stop_watcher","wait_for_change"
+        ]))
         precondition(names.count == list.count && list.allSatisfy { ($0["inputSchema"] as? JSON)?["type"] as? String == "object" })
         _ = try await call("device_info", fails: true)
         print("OK  MCP initialize, initialized, tool schemas, no device")
@@ -73,7 +123,11 @@ struct MCPServiceTests {
         precondition(image["data"] as? String == png.base64EncodedString())
         _ = try await call("screenshot", ["serial":"XYZ"], fails: true)
         print("OK  MCP serial pinning, device list, foreground activity, PNG bytes")
-        try await checkAutomation(in: fixture, call: call)
+        try await checkGestureArguments(rpc)
+        try await checkAutomation(in: fixture, multiTouch: multiTouch, call: call)
+        try await checkActions(store, rpc: rpc, call: call)
+        try await checkLongPress(multiTouch, call:call)
+        try await checkSelection(fixture, multiTouch, call:call)
 
         let malformed = try await post(Data("{".utf8))
         precondition((malformed["error"] as? JSON)?["code"] as? Int == -32700 && malformed["id"] is NSNull)
@@ -84,23 +138,214 @@ struct MCPServiceTests {
         for args in invalid {
             _ = try await rpc("tools/call", ["name":"click", "arguments":args], error: -32602)
         }
+        // Keep a gesture in flight so disconnect must release its pending request.
+        multiTouch.waitForStop = true
+        let paths = [100, 200, 300].map { [["x":$0,"y":900],["x":$0,"y":100]] }
+        let gesture = Task { _ = try await call("multi_swipe", ["paths":paths], fails: true) }
+        for _ in 0..<200 where !multiTouch.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(store.mcp.isTouching && store.mcp.activeTool == "multi_swipe")
+        _ = try await call("press", ["key":"home"], fails: true)
         store.devices = []
         store.change("")
+        try await gesture.value
+        precondition(!store.mcp.isTouching && store.mcp.activeTool == nil)
         _ = try await call("current_app", fails: true)
         _ = try await rpc("ping")
         store.shutdown()
         precondition(store.mcp.endpoint == nil && store.mcp.activeTool == nil)
-        print("PASS  MCP validation, device disconnect, ping, shutdown")
+        print("PASS  MCP validation, gesture cancellation on disconnect, ping, shutdown")
     }
 
-    // Only the TCP forward is new. Route the remaining ADB commands through
-    // the same offline fixture used by the rest of the suite.
+    private static func checkCatalog(_ names: Set<String>) throws {
+        let all = MCPCatalog.entries
+        precondition(Set(all.map(\.id)) == names && all.count == names.count)
+        precondition(Set(MCPService.toolGuides.keys) == names)
+        for entry in all {
+            let params = try JSONSerialization.jsonObject(with:Data(entry.example.utf8)) as! JSON
+            let args = params["arguments"] as! JSON
+            precondition(params["name"] as? String == entry.id && entry.tool.valid(args), entry.id)
+            precondition(!entry.guide.summary.isEmpty && !entry.guide.title.isEmpty && args["serial"] == nil)
+            precondition(Set(entry.parameters) == Set(entry.tool.fields.keys))
+            precondition(entry.parameters.starts(with:entry.tool.required))
+            precondition(!MCPCatalog.json(entry.tool.inputSchema).isEmpty)
+        }
+        let touch = MCPCatalog.results(query:"  三指  截屏 ",category:.touch,readOnly:false)
+        precondition(touch.contains { $0.id == "select_screenshot_region" })
+        let taps = MCPCatalog.results(query:"CLICK",category:.elements,readOnly:false)
+        precondition(taps.contains { $0.id == "click_element" } && !taps.contains { $0.id == "click" })
+        let reads = MCPCatalog.results(query:"",category:nil,readOnly:true)
+        precondition(reads.map(\.id) == all.filter { $0.tool.readOnly }.map(\.id))
+        precondition(MCPCatalog.results(query:"holdMs",category:.touch,readOnly:false).contains { $0.id == "multi_swipe" })
+        precondition(MCPCatalog.results(query:"missing_tool_for_tests",category:nil,readOnly:false).isEmpty)
+        print("OK  MCP catalog covers tools/list, examples validate, search, category and read-only filters")
+    }
+
+    private static func checkActions(_ store: Store,
+                                     rpc: (String, JSON, Int?) async throws -> JSON,
+                                     call: (String, JSON, Bool) async throws -> JSON) async throws {
+        func text(_ name: String, _ args: JSON = [:]) async throws -> String {
+            try await call(name, args, false)["text"] as! String
+        }
+        func decode(_ data: String) throws -> Any {
+            try JSONSerialization.jsonObject(with: Data(data.utf8))
+        }
+        for (name, args) in [
+            ("click", ["unit":"percent", "x":100.1, "y":25]),
+            ("key_combination", ["keyCodes":[true, 32]]),
+            ("find_elements", ["checked":1]),
+            ("watch_popup", ["when":["child":["unknown":"Ignore"]]]),
+            ("watch_popup", ["when":["text":"Later"], "maxTriggers":11]),
+            ("touch_down", ["x":1,"y":2,"timeoutMs":10001]),
+            ("app_wait", ["package":"org.example","timeoutMs":-1])
+        ] as [(String, JSON)] {
+            _ = try await rpc("tools/call", ["name":name, "arguments":args], -32602)
+        }
+        _ = try await call("watch_popup", ["when":["text":"Later"], "serial":"XYZ"], true)
+        _ = try await call("watch_popup", ["when":JSON()], true)
+        _ = try await call("app_stop", ["package":"org.example; exit"], true)
+        precondition(store.mcp.watcherCount == 0)
+        let app = try await text("app_wait", ["package":"org.example","activity":".MainActivity","timeoutMs":0])
+        let gone = try await text("wait_until_gone", ["text":"确定","timeoutMs":0])
+        let count = try await text("count_elements", ["xpath":"//node"])
+        precondition(app == "true" && gone == "false" && count == "0")
+        _ = try await text("double_click", ["x":50.5,"y":100,"unit":"percent"])
+        _ = try await text("touch_down", ["x":10,"y":20])
+        precondition(store.mcp.isTouching)
+        _ = try await call("press", ["key":"home"], true)
+        _ = try await text("touch_move", ["x":50,"y":70,"unit":"percent"])
+        _ = try await text("touch_up")
+        precondition(!store.mcp.isTouching)
+        print("OK  MCP action schemas, app waits, XPath, multi-request touch and exclusive access")
+
+        let rule = try await decode(text("watch_popup", ["when":["text":"弹窗"],"target":["text":"关闭"]])) as! JSON
+        for _ in 0..<120 where store.mcp.watcherCount > 0 { try await Task.sleep(for:.milliseconds(25)) }
+        let reports = try await decode(text("list_watchers")) as! [JSON]
+        precondition(reports.count == 1 && reports[0]["id"] as? String == rule["id"] as? String)
+        precondition(reports[0]["count"] as? Int == 1 && reports[0]["state"] as? String == "completed")
+        let watch = try await decode(text("watch_ui")) as! JSON
+        let ok = try await text("stop_watcher", ["id":watch["id"]!])
+        precondition(ok == "true" && store.mcp.watcherCount == 0)
+        _ = try await text("watch_ui")
+        precondition(store.mcp.watcherCount == 1)
+        store.mcp.deviceChanged()
+        let after = try await text("list_watchers")
+        precondition(after == "[]" && store.mcp.watcherCount == 0)
+        print("OK  MCP background popup handling, watcher revocation and device change")
+    }
+
+    private static func checkLongPress(_ touch: FakeMultiTouch, call: (String, JSON, Bool) async throws -> JSON) async throws {
+        let starts = [270,540,809].map { ["x":$0,"y":768] }
+        let expected = [270,540,809].map { TouchPoint(x:$0,y:768) }
+        let percentages = [25,50,75].map { ["x":$0,"y":40] }
+        _ = try await call("multi_long_press", ["points":percentages,"unit":"percent","serial":"ABC"], false)
+        _ = try await call("multi_long_press", ["points":starts,"durationMs":1600], false)
+        // Existing clients may encode a hold as three explicitly timed, stationary paths.
+        _ = try await call("multi_swipe", ["paths":starts.map { [$0,$0] },"durationMs":1200], false)
+        _ = try await call("multi_long_press", ["points":starts,"serial":"XYZ"], true)
+        _ = try await call("multi_long_press", ["points":[starts[0],starts[0]]], true)
+        _ = try await call("multi_long_press", ["points":[starts[0],["x":1080,"y":768]]], true)
+        precondition(touch.presses == [expected,expected,expected] && touch.pressDurations == [1000,1600,1200])
+
+        // A pre-swipe hold must bypass AndroidX's immediate two-pointer gesture.
+        let lines = starts.prefix(2).map { [$0,["x":$0["x"]!,"y":1300]] }
+        let count = touch.swipes.count
+        _ = try await call("multi_swipe", ["paths":lines,"durationMs":450,"holdMs":850], false)
+        let moved = expected.prefix(2).map { [$0,TouchPoint(x:$0.x,y:1300)] }
+        precondition(touch.swipes.count == count + 1 && touch.swipes.last == moved)
+        precondition(touch.durations.last == 450 && touch.holds.last == 850 && touch.holds.dropLast().allSatisfy { $0 == 0 })
+        print("OK  MCP three-finger holds, timed stationary paths, coordinates and delay before moving")
+    }
+
+    private static func checkGestureArguments(_ rpc: (String, JSON, Int?) async throws -> JSON) async throws {
+        let a: JSON = ["x":0, "y":0], b: JSON = ["x":10, "y":20]
+        let path = [a, b]
+        let invalidPoints: [JSON] = [["x":true,"y":1], ["x":1,"y":0.5], ["x":-1,"y":1], ["x":0,"y":65536],
+                                     ["x":1], ["x":0,"y":1,"z":2]]
+        for point in invalidPoints {
+            _ = try await rpc("tools/call", ["name":"multi_swipe","arguments":["paths":[path,[b,point]]]], -32602)
+            _ = try await rpc("tools/call", ["name":"multi_long_press","arguments":["points":[a,point]]], -32602)
+        }
+        let box: JSON = ["x1":120,"y1":500,"x2":360,"y2":820]
+        let malformed: [(String, JSON)] = [
+            ("multi_long_press", ["points":[a]]),
+            ("multi_long_press", ["points":Array(repeating:a, count:11)]),
+            ("multi_long_press", ["points":path,"durationMs":99]),
+            ("multi_long_press", ["points":path,"durationMs":5001]),
+            ("multi_long_press", ["points":path,"unit":"dp"]),
+            ("multi_long_press", ["points":[a,["x":101,"y":50]],"unit":"percent"]),
+            ("select_screenshot_region", ["x1":0,"y1":0,"x2":100]),
+            ("select_screenshot_region", box.merging(["holdMs":599]) { _,v in v }),
+            ("select_screenshot_region", box.merging(["durationMs":2001]) { _,v in v }),
+            ("multi_swipe", ["paths":[path,[b,a]],"holdMs":5001]),
+            ("multi_swipe", ["paths":[path,[b,a]],"holdMs":-1]),
+            ("multi_swipe", [:]),
+            ("multi_swipe", ["paths":path]),
+            ("multi_swipe", ["paths":[path]]),
+            ("multi_swipe", ["paths":[path,[b]]]),
+            ("multi_swipe", ["paths":Array(repeating:path, count:11)]),
+            ("multi_swipe", ["paths":[path, Array(repeating:b, count:33)]]),
+            ("swipe_points", ["points":[a]]),
+            ("swipe_points", ["points":Array(repeating:a, count:33)]),
+            ("swipe_points", ["points":path,"durationMs":9]),
+            ("pinch_in", ["percent":0]),
+            ("pinch_out", ["percent":101]),
+            ("pinch_in", ["percent":true]),
+            ("pinch_out", ["durationMs":5001])
+        ]
+        for (name, args) in malformed {
+            _ = try await rpc("tools/call", ["name":name, "arguments":args], -32602)
+        }
+        print("OK  MCP gesture schemas reject malformed paths, coordinates, counts, durations and percentages")
+    }
+
+    private static func checkSelection(_ directory: URL, _ touch: FakeMultiTouch,
+                                       call: (String, JSON, Bool) async throws -> JSON) async throws {
+        func put(_ name: String, _ value: String) throws {
+            try value.write(to:directory.appendingPathComponent(name),atomically:true,encoding:.utf8)
+        }
+        func strokes() throws -> [[Int]] {
+            let data = try Data(contentsOf:directory.appendingPathComponent("calls"))
+            return try data.split(separator:10).compactMap { line in
+                let rpc = try JSONSerialization.jsonObject(with:line) as! [Any]
+                return rpc[0] as? String == "swipe" ? rpc[1] as? [Int] : nil
+            }
+        }
+        let before = try strokes()
+        let box: JSON = ["x1":25,"y1":40,"x2":75,"y2":60,"unit":"percent","durationMs":450]
+        let n = touch.presses.count
+        try put("setting", "none")
+        _ = try await call("select_screenshot_region",box,true)
+        try put("setting", "partial_screen_shot")
+        try put("focus", "PartialScreenshot")
+        _ = try await call("select_screenshot_region",box,true)
+        precondition(touch.presses.count == n)
+        try put("focus", "org.example")
+        _ = try await call("select_screenshot_region",box,true)
+        let afterTimeout = try strokes()
+        precondition(touch.presses.count == n + 1 && before == afterTimeout)
+        touch.onPress = { try put("focus", "PartialScreenshot") }
+        let output = try await call("select_screenshot_region",box,false)
+        touch.onPress = nil
+        let result = try JSONSerialization.jsonObject(with:Data((output["text"] as! String).utf8)) as! JSON
+        let actual = try strokes()
+        precondition(actual == before + [[270,768,809,1151,90]])
+        precondition(touch.presses.last?.count == 3 && touch.pressDurations.last == 1100)
+        precondition(result["saved"] as? Bool == false && result["window"] as? String == "PartialScreenshot")
+        print("OK  three-finger screenshot selection, no stroke on failed activation or pre-existing overlay")
+    }
+
     private static func startDeviceAgent(in directory: URL) async throws -> Process {
         let adb = directory.appendingPathComponent("adb")
         try #"""
         #!/bin/bash
         set -eu
         cd "$(dirname "$0")"
+        if [[ "${3:-}" == shell ]]; then
+            case "$5" in
+              *three_gesture_long_press*) cat setting; exit ;;
+              *"dumpsys window displays"*) echo "mCurrentFocus=Window{test u0 $(cat focus)}"; exit ;;
+            esac
+        fi
         if [[ "${3:-}" != forward ]]; then exec ../adb "$@"; fi
         [[ "$1" == -s && "$2" == ABC ]]
         case "$4 $5" in
@@ -134,12 +379,15 @@ struct MCPServiceTests {
                 name, args = req['method'], req['params']
                 with open('calls', 'a') as f: print(json.dumps([name, args]), file=f)
                 results = {
-                    'deviceInfo': {'displayWidth':1080},
+                    'deviceInfo': {'displayWidth':1080, 'displayHeight':1920},
+                    'gesture': args[-1:] != [2],
                     'dumpWindowHierarchy': '<hierarchy>相册</hierarchy>',
                     'objInfo': {'text':'确定', 'bounds':dict(left=0,top=0,right=400,bottom=400),
                                 'visibleBounds':dict(left=28,top=22,right=50,bottom=90)},
                     'pressKey': args != ['menu']
                 }
+                if name == 'objInfo' and (args[0]['mask'] == 0 or args[0].get('resourceId') == 'app:id/map'):
+                    results[name] = dict(visibleBounds=dict(left=40,top=0,right=1040,bottom=1920))
                 self.reply(json.dumps(dict(jsonrpc='2.0', id=req['id'], result=results.get(name, True))).encode())
         server = HTTPServer(('127.0.0.1', 0), Agent)
         server.timeout = 1
@@ -157,11 +405,11 @@ struct MCPServiceTests {
         throw Failure("Mock UIAutomator2 server did not start")
     }
 
-    private static func checkAutomation(in directory: URL,
+    private static func checkAutomation(in directory: URL, multiTouch: FakeMultiTouch,
                                         call: (String, JSON, Bool) async throws -> JSON) async throws {
         let info = try await call("device_info", ["serial":"ABC"], false)
         let xml = try await call("dump_hierarchy", ["compressed":true], false)
-        precondition(info["text"] as? String == #"{"displayWidth":1080}"#)
+        precondition(info["text"] as? String == #"{"displayHeight":1920,"displayWidth":1080}"#)
         precondition(xml["text"] as? String == "<hierarchy>相册</hierarchy>")
         let selector: JSON = ["text":"确定", "resourceId":"app:id/ok", "instance":2]
         let match = try await call("find_element", selector, false)
@@ -177,6 +425,30 @@ struct MCPServiceTests {
         _ = try await call("find_element", [:], true)
         _ = try await call("click", ["serial":"XYZ","x":1,"y":2], true)
 
+        let a = ["x":0, "y":0], b = ["x":150, "y":800]
+        let c = ["x":1079, "y":1919], d = ["x":920, "y":810]
+        let paths = [[a,b],[c,d]]
+        _ = try await call("multi_swipe", ["paths":paths, "serial":"XYZ"], true)
+        _ = try await call("multi_swipe", ["paths":paths, "serial":"ABC", "durationMs":450], false)
+        _ = try await call("multi_swipe", ["paths":[[a,a],[c,d]]], false)
+        // A rejected U2 gesture must never be replayed through scrcpy.
+        _ = try await call("multi_swipe", ["paths":paths, "durationMs":10], true)
+        _ = try await call("swipe_points", ["points":[a,b,c], "durationMs":400], false)
+        _ = try await call("swipe_points", ["points":[a,b,c,d], "durationMs":10], false)
+        _ = try await call("pinch_in", [:], false)
+        _ = try await call("pinch_out", ["resourceId":"app:id/map","percent":65,"durationMs":500], false)
+        _ = try await call("multi_swipe", ["paths":[[a,b],[c,d],[b,c]]], false)
+        _ = try await call("multi_swipe", ["paths":[[a,b,c],[c,d]],"durationMs":750], false)
+        // U2 rounds movement to zero when a finger travels less than one pixel per step.
+        _ = try await call("multi_swipe", ["paths":[[a,b],[c,["x":1060,"y":1910]]]], false)
+        let maximum = (0..<10).map { finger in (0..<32).map { ["x":finger * 100, "y":$0 * 50] } }
+        _ = try await call("multi_swipe", ["paths":maximum,"durationMs":5000], false)
+        _ = try await call("multi_swipe", ["paths":[[a,b],[c,["x":1080,"y":0]]]], true)
+        _ = try await call("swipe_points", ["points":[a,["x":0,"y":1920],b]], true)
+        _ = try await call("multi_swipe", ["paths":[[a,b],[a,d]]], true)
+        _ = try await call("multi_swipe", ["paths":[[a,a],[c,c]]], true)
+        _ = try await call("swipe_points", ["points":[a,a]], true)
+
         func target(_ mask: Int, _ values: JSON) -> JSON {
             var result = values
             result["mask"] = mask
@@ -184,24 +456,50 @@ struct MCPServiceTests {
             result["childOrSiblingSelector"] = [JSON]()
             return result
         }
+        let screen = target(0, [:])
+        let readDisplay: [Any] = ["deviceInfo", [Any]()]
         let expected: [[Any]] = [
-            ["deviceInfo", [Any]()],
+            readDisplay,
             ["dumpWindowHierarchy", [true,50] as [Any]],
             ["objInfo", [target(0x01200001, selector)]],
             ["objInfo", [target(0x40, ["description":"保存"])]],
             ["click", [39,56]], // center of visibleBounds, not the unclipped bounds
-            ["click", [91,12,500]],
-            ["swipe", [10,900,20,40,80]],
+            readDisplay, ["click", [91,12,500]],
+            readDisplay, ["swipe", [10,900,20,40,80]],
             ["pressKey", ["home"]],
             ["pressKey", ["menu"]],
-            ["setText", [target(0x020000, ["focused":true]), value] as [Any]],
-            ["clearTextField", [target(0x12, ["textContains":"标题","className":"EditText"])]]
+            ["setText", [target(0x1020000, ["focused":true,"instance":0]), value] as [Any]],
+            ["setText", [target(0x1000012, ["textContains":"标题","className":"EditText","instance":0]), ""] as [Any]],
+            readDisplay, ["gesture", [screen,a,c,b,d,90] as [Any]],
+            readDisplay, ["gesture", [screen,a,c,a,d,60] as [Any]],
+            readDisplay, ["gesture", [screen,a,c,b,d,2] as [Any]],
+            readDisplay, ["swipePoints", [[0,0,150,800,1079,1919],41] as [Any]],
+            readDisplay, ["swipePoints", [[0,0,150,800,1079,1919,920,810],2] as [Any]],
+            ["objInfo", [screen]], readDisplay,
+            ["gesture", [screen,["x":137,"y":960],["x":943,"y":960],["x":520,"y":960],["x":560,"y":960],60] as [Any]],
+            ["objInfo", [target(0x200000, ["resourceId":"app:id/map"])]], readDisplay,
+            ["gesture", [screen,["x":520,"y":960],["x":560,"y":960],["x":209,"y":960],["x":871,"y":960],100] as [Any]],
+            readDisplay, readDisplay, readDisplay, readDisplay, // scrcpy gestures
+            readDisplay, readDisplay  // out-of-bounds gestures
         ]
         let calls = try Data(contentsOf: directory.appendingPathComponent("calls")).split(separator: 10)
         let actual = try calls.map { try JSONSerialization.jsonObject(with: $0) }
         let recorded = try JSONSerialization.data(withJSONObject: actual, options: .sortedKeys)
         let wanted = try JSONSerialization.data(withJSONObject: expected, options: .sortedKeys)
         precondition(recorded == wanted, "Unexpected UIAutomator2 calls: \(actual)")
+        let p = TouchPoint(x:0,y:0), q = TouchPoint(x:150,y:800)
+        let r = TouchPoint(x:1079,y:1919), s = TouchPoint(x:920,y:810)
+        let tenFingers = (0..<10).map { finger in (0..<32).map { TouchPoint(x:finger * 100, y:$0 * 50) } }
+        precondition(multiTouch.swipes == [[[p,q],[r,s],[q,r]], [[p,q,r],[r,s]],
+                                            [[p,q],[r,TouchPoint(x:1060,y:1910)]], tenFingers])
+        precondition(multiTouch.durations == [300,750,300,5000])
+        _ = try await call("pinch_out", ["percent":1], false)
+        let short = [[TouchPoint(x:520,y:960),TouchPoint(x:516,y:960)],
+                     [TouchPoint(x:560,y:960),TouchPoint(x:564,y:960)]]
+        precondition(multiTouch.swipes.last == short)
+        _ = try await call("pinch_in", ["percent":1], false)
+        precondition(multiTouch.swipes.last == short.map { Array($0.reversed()) })
+        _ = try await call("pinch_in", ["text":"narrow"], true)
         print("OK  MCP tools to UIAutomator2 RPCs, selectors, gestures, keys, text and hierarchy")
     }
 }

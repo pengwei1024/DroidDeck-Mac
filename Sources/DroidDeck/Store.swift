@@ -2,7 +2,8 @@ import SwiftUI
 import AVFoundation
 
 enum Page: String, CaseIterable, Identifiable {
-    case home = "设备概览", media = "截图与录屏", apps = "应用管理", files = "文件管理", props = "系统属性", logs = "设备日志", settings = "偏好设置"
+    case home = "设备概览", media = "截图与录屏", apps = "应用管理", files = "文件管理", props = "系统属性", logs = "设备日志"
+    case mcp = "MCP 能力", settings = "偏好设置"
     var id: String { rawValue }
     var icon: String {
         switch self {
@@ -12,6 +13,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .files: return "folder"
         case .props: return "slider.horizontal.3"
         case .logs: return "terminal"
+        case .mcp: return "list.bullet.rectangle"
         case .settings: return "gearshape"
         }
     }
@@ -26,8 +28,11 @@ struct Notice: Identifiable {
 @MainActor
 final class Store: ObservableObject {
     let tools: Tools
-    let mcp = MCPService()
-    init(tools: Tools = .bundled) { self.tools = tools }
+    let mcp: MCPService
+    init(tools: Tools = .bundled, mcp: MCPService? = nil) {
+        self.tools = tools
+        self.mcp = mcp ?? MCPService()
+    }
     @Published var page: Page = .home
     @Published var devices: [Device] = []
     @Published var selected = ""

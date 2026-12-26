@@ -23,6 +23,9 @@ struct MCPSettings: View {
             HStack(spacing:18) {
                 Label("UIAutomator2",systemImage:"point.3.connected.trianglepath.dotted").heading()
                 MCPIndicator(service:service)
+                Button { store.page = .mcp } label: {
+                    Label("能力列表", systemImage:"list.bullet.rectangle")
+                }.buttonStyle(TextAction()).fixedSize()
                 Button("更改端口…") {
                     let saved = UserDefaults.standard.integer(forKey:"mcpPort")
                     port = String(service.port.map(Int.init) ?? (saved > 0 ? saved : Int(MCPService.defaultPort)))
@@ -51,7 +54,14 @@ struct MCPSettings: View {
             if let error = service.failure {
                 Text(error).foregroundColor(.ruby).textSelection(.enabled)
             }
-            Text("随 DroidDeck 打开，退出时关闭。本机程序无需密钥即可读取屏幕并操作当前设备。手机端代理按需启动，空闲 15 秒后关闭。请在可信网络中使用。")
+            if service.watcherCount > 0 {
+                HStack {
+                    Label("已启用 \(service.watcherCount) 个界面监听，弹窗规则可自动点击控件。", systemImage:"eye")
+                    Spacer()
+                    Button("停止全部监听") { service.stopWatchers() }.buttonStyle(TextAction())
+                }
+            }
+            Text("随 DroidDeck 打开，退出时关闭。本机程序无需密钥即可读取屏幕并操作当前设备。手机端代理按需启动，空闲 15 秒后关闭。切换设备会清除监听。请在可信网络中使用。")
                 .foregroundColor(.muted).fixedSize(horizontal:false,vertical:true).lineSpacing(4)
         }.padding(22).card().sheet(isPresented:$editing) {
             VStack(alignment:.leading,spacing:16) {

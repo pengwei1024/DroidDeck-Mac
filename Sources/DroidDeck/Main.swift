@@ -44,9 +44,10 @@ struct DroidDeckApp: App {
             return .terminateCancel
         }
         store.shutdown()
-        guard store.recorder != nil || store.mirror != nil else { return .terminateNow }
+        func stopping() -> Bool { store.recorder != nil || store.mirror != nil || store.mcp.isTouching }
+        guard stopping() else { return .terminateNow }
         Task {
-            for _ in 0..<100 where store.recorder != nil || store.mirror != nil {
+            for _ in 0..<100 where stopping() {
                 try? await Task.sleep(for:.milliseconds(100))
             }
             sender.reply(toApplicationShouldTerminate:true)
@@ -78,7 +79,7 @@ struct Root: View {
                     IconButton("arrow.clockwise","刷新设备  ⌘R") { Task { await s.scan(manual:true) } }.disabled(s.scanning)
                 }.frame(height:78)
                 Group {
-                    if !s.ready && ![.home,.media,.settings].contains(s.page) {
+                    if !s.ready && ![.home,.media,.mcp,.settings].contains(s.page) {
                         VStack(spacing:0) {
                             Hero()
                             Empty(icon:s.page.icon,title:"连接设备后可使用\(s.page.rawValue)",hint:"连接完成后，此页面会自动加载。")
@@ -91,6 +92,7 @@ struct Root: View {
                         case .files: FilesView(browser:s.files).id(s.selected)
                         case .props: PropertiesView().id(s.selected)
                         case .logs: LogsView().id(s.selected)
+                        case .mcp: MCPCatalogView()
                         case .settings: SettingsView()
                         }
                     }
@@ -131,6 +133,9 @@ struct Sidebar: View {
                 if p == .media && !s.media.isEmpty {
                     Text("\(s.media.count)").font(.system(size:11,weight:.medium)).foregroundColor(.muted)
                 }
+                if p == .mcp {
+                    Text("\(MCPService.tools.count)").font(.system(size:11,weight:.medium)).foregroundColor(.muted)
+                }
             }.padding(.horizontal,13).frame(height:41)
                 .foregroundColor(active ? Color.brand : .ink.opacity(0.84))
                 .background(active ? Color.brand.opacity(0.11) : (hover == p ? Color.muted.opacity(0.08) : .clear),in:RoundedRectangle(cornerRadius:10))
@@ -149,7 +154,7 @@ struct Sidebar: View {
             group("工作区")
             item(.home); item(.media); item(.apps)
             group("调试工具").padding(.top,23)
-            item(.files); item(.props); item(.logs)
+            item(.files); item(.props); item(.logs); item(.mcp)
             Spacer()
             Button { s.page = .settings } label: {
                 MCPIndicator(service:s.mcp).padding(.horizontal,16).frame(height:30).contentShape(Rectangle())

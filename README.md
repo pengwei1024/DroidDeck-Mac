@@ -20,7 +20,7 @@
 | 交互投屏 | 在独立的 scrcpy 窗口中用键鼠控制设备，设置视频最长边和 USB 投屏时保持唤醒 |
 | 应用管理 | 搜索第三方或全部应用，安装 APK，启动或强制停止应用，打开私有目录 |
 | 文件管理 | 在内部存储、可移除 SD 卡与 Mac 间批量传输，预览、复制、移动和整理文件，导出可调试应用的数据 |
-| UIAutomator2 MCP | 随应用运行，提供设备信息、前台应用、截图、控件查找、点击、输入和滑动等工具 |
+| UIAutomator2 MCP | 随应用运行，支持应用启停、控件定位、自动等待、弹窗处理、文本与按键输入、拖拽和多指滑动 |
 | 系统属性 | 搜索 `getprop` 结果，确认后用 `setprop` 写入并回读验证 |
 | 设备日志 | 查看最近 800 条 Logcat 记录，按级别和关键词筛选，自动刷新并导出文本 |
 
@@ -70,15 +70,50 @@
 url = "http://127.0.0.1:17890/mcp"
 ```
 
+在侧栏打开 **MCP 能力**，或点击偏好设置里的 **能力列表**，即可查看全部 **56 个工具**。可以按中文说明、英文工具名或参数搜索，按分类和只读属性筛选，复制工具名、`tools/call` 参数示例或输入 Schema。浏览列表无需连接手机，复制示例不会执行操作。
+
+更多用法见 [MCP 操作指南](MCP.md)。建议先调用 `list_devices` 确认标为 `selected` 的设备。其他工具可传入 `serial` 锁定目标，与界面所选设备不一致时会拒绝执行。
+
 | 用途 | 工具 |
 | --- | --- |
-| 确认设备与界面 | `list_devices`、`device_info`、`current_app`、`screenshot` |
-| 定位控件 | `dump_hierarchy`、`find_element` |
-| 操作界面 | `click_element`、`click`、`swipe`、`press`、`set_text` |
+| 设备与应用 | `list_devices`、`device_info`、`current_app`、`screenshot`、`app_start`、`app_stop`、`app_wait` |
+| 定位与等待 | `dump_hierarchy`、`find_element`、`find_elements`、`count_elements`、`element_exists`、`wait_for_element`、`wait_until_gone` |
+| 点击与拖拽 | `click_element`、`long_click_element`、`click_if_exists`、`click`、`double_click`、`drag`、`drag_to` |
+| 滑动与缩放 | `swipe`、`swipe_points`、`multi_swipe`、`pinch_in`、`pinch_out`、`scroll`、`scroll_to`、`fling` |
+| 分步触控 | `touch_down`、`touch_move`、`touch_up` |
+| 多指长按与局部截屏 | `multi_long_press`、`select_screenshot_region` |
+| 输入与剪贴板 | `set_text`、`append_text`、`insert_text`、`editor_action`、`get_clipboard`、`set_clipboard`、`paste_clipboard` |
+| 按键与系统 | `press`、`press_keycode`、`key_combination`、`open_notification`、`open_quick_settings`、`screen_on`、`screen_off`、`set_orientation`、`freeze_rotation`、`get_toast` |
+| 弹窗与界面变化 | `watch_popup`、`watch_ui`、`wait_for_change`、`list_watchers`、`stop_watcher` |
 
-建议先调用 `list_devices`，核对标记为 `selected` 的设备。其他工具可传入 `serial`，与界面所选设备不一致时会拒绝执行。控件可按 `resourceId`、`text`、`textContains`、`description` 或 `className` 查找。传入 `instance` 时从 0 开始计数。
+控件可用文字、资源 ID、包名、正则表达式、父子或兄弟关系和状态组合定位，也可以按原始 UI 层级使用 XPath。弹窗自动点击需要显式注册，默认 30 秒内只触发一次。在 MCP 设置中可停止全部监听。暂停 MCP、切换设备或退出应用会清除规则。
 
-**请仅在可信的 Mac 和网络环境中使用。** Mac 端只监听本机回环地址，校验 Host 和 Origin，无需密钥，本机进程可以读取屏幕并控制设备。首次使用需要 UIAutomator2 的工具时，DroidDeck 会尝试复用手机已有服务，或通过 ADB 在手机上临时运行内置的 `u2.jar`。该组件的 TCP 9008 端口可能被同一网络中的其他设备访问。每次请求结束后移除临时 ADB 转发。由 DroidDeck 启动的手机端代理会在空闲 15 秒、切换设备、暂停服务或退出应用时停止。
+#### 多指滑动和缩放
+
+先用 `device_info` 查看当前方向的 `displayWidth` 和 `displayHeight`。坐标以手机屏幕左上角为原点，默认使用像素。传入 `"unit":"percent"` 可用 0–100 的百分比坐标。以下是 1080 × 1920 屏幕上三指同时上滑的 `tools/call` 参数。
+
+```json
+{
+  "name": "multi_swipe",
+  "arguments": {
+    "paths": [
+      [{"x": 270, "y": 1400}, {"x": 270, "y": 600}],
+      [{"x": 540, "y": 1400}, {"x": 540, "y": 600}],
+      [{"x": 810, "y": 1400}, {"x": 810, "y": 600}]
+    ],
+    "durationMs": 400
+  }
+}
+```
+
+- `multi_swipe` 支持 2–10 根手指。每根手指各有一条轨迹，包含 2–32 个点，起点不能重合。所有手指一起按下、一起抬起，各自的路径按段平分时间。要模拟旋转，可给两根手指分别传入一串圆弧上的点。
+- `multi_long_press` 同时按住 2–10 个坐标，期间保持静止。小米手机启用三指长按局部截屏后，可以直接用 `select_screenshot_region` 在系统截屏界面拖出一个选框。详见 [三指长按与划框示例](MCP.md#三指长按与局部截屏)。
+- `swipe_points` 用一根手指连续经过多个点，参数为 `{"points":[{"x":120,"y":600},{"x":360,"y":300},{"x":600,"y":600}]}`。单指直线滑动仍可使用 `swipe`。
+- `pinch_in` 合拢双指，`pinch_out` 分开双指。可以传入控件选择条件，如 `{"resourceId":"com.example:id/photo","percent":70}`。省略选择条件时作用于首个匹配的根控件。`percent` 取 1–100，默认 80。
+
+滑动的 `durationMs` 是移动阶段的目标时长，默认 300，范围 10–5000 毫秒。实际时长会受设备和采样间隔影响。三指及以上滑动、双指折线、短距离双指滑动和带 `holdMs` 的多指滑动使用临时的 scrcpy 触控连接，不打开投屏窗口。多指静止长按优先使用 Android 的临时测试触屏。设备需要允许调试输入，应用能识别的手指数取决于设备和目标应用。可在操作后用 `screenshot` 确认效果。
+
+**请仅在可信的 Mac 和网络环境中使用。** Mac 端只监听本机回环地址，校验 Host 和 Origin，无需密钥，本机进程可以读取屏幕并控制设备。首次使用需要 UIAutomator2 的工具时，DroidDeck 会尝试复用手机已有服务，或通过 ADB 在手机上临时运行内置的 `u2.jar`。该组件的 TCP 9008 端口可能被同一网络中的其他设备访问。普通调用结束即移除临时 ADB 转发。分步触控在抬起或超时时释放连接，按住时间最多 10 秒。由 DroidDeck 启动的手机端代理会在空闲 15 秒、切换设备、暂停服务或退出应用时停止。
 
 ### 导出调试应用的数据
 
@@ -110,7 +145,7 @@ open dist/DroidDeck.app
 ./test.sh
 ```
 
-默认使用模拟 ADB，覆盖设备识别、属性读写、私有目录导出、批量传输、路径校验、取消清理、MCP 握手、工具调用和启停。UIAutomator2 测试使用开发工具附带的 `/usr/bin/python3` 模拟手机端 HTTP 服务。安装 FFmpeg 后还会运行截图、视频保存和投屏进程测试。
+默认使用模拟 ADB，覆盖设备识别、属性读写、私有目录导出、批量传输、路径校验、取消清理、MCP 握手、工具调用和启停。自动化测试使用开发工具附带的 `/usr/bin/python3` 模拟 UIAutomator2 HTTP 服务和 scrcpy 触控连接，检查 XPath、等待、弹窗撤销、输入法回执、触点顺序和中途取消。安装 FFmpeg 后还会运行截图、视频保存和投屏进程测试。
 
 要验证真实设备，先将手机切到可以截图的测试页面，再运行以下命令。测试会读取前台应用与系统属性，尝试列出前台应用私有目录，截取一张图片并录制约 6 秒视频。临时文件随测试目录清理。
 

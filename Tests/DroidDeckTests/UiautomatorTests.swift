@@ -62,13 +62,18 @@ struct UiautomatorTests {
                 if Path('owned').exists() or Path('external').exists(): self.reply(b'pong')
             def do_POST(self):
                 assert self.path == '/jsonrpc/0'
-                request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                payload = self.rfile.read(int(self.headers['Content-Length']))
+                request = json.loads(payload.decode(self.headers.get_content_charset('ascii'), errors='replace'))
                 name = request['method']
                 with open('calls', 'a') as f: f.write(name + '\n')
                 assert request['jsonrpc'] == '2.0'
                 if name == 'click': return  # Simulate a lost response AFTER applying the tap.
                 answer = dict(id=request['id'], jsonrpc='2.0')
-                if name == 'objInfo': answer['error'] = {'code':-32000,'message':'not found'}
+                if name == 'deviceInfo' and Path('lost').exists(): return
+                if name == 'pressKey' or (name == 'deviceInfo' and Path('warming').exists()):
+                    if name == 'deviceInfo' and not Path('stuck').exists(): Path('warming').unlink()
+                    answer['error'] = {'code':-32000,'message':'java.lang.IllegalStateException'}
+                elif name == 'objInfo': answer['error'] = {'code':-32000,'message':'not found'}
                 else: answer['result'] = request['params']
                 self.reply(json.dumps(answer).encode())
         http = HTTPServer(('127.0.0.1',0), Handler)
@@ -83,7 +88,7 @@ struct UiautomatorTests {
         let a = Client(tools: tools, serial: "ABC"), b = Client(tools: tools, serial: "XYZ")
         let u2 = Uiautomator(jar: file("port"))
         defer { u2.stop() }
-        let params = ["单引号 ' 与换行\n\""]
+        let params = ["单引号 ' 与换行\n\" 🚀"]
         let echo = try await u2.call(a, method: "setText", params: params)
         precondition(echo as? [String] == params)
         _ = try await u2.call(a, method: "deviceInfo", params: [])
@@ -111,6 +116,32 @@ struct UiautomatorTests {
         catch is CancellationError {}
         try await wait { log().components(separatedBy: "forward --remove tcp:" + log("port")).count == 7 }
         precondition(log("calls").split(separator:"\n").count == 5)
-        print("PASS  UIAutomator2 cancellation and per-request forward cleanup")
+        print("OK  UIAutomator2 cancellation and per-request forward cleanup")
+
+        try fm.removeItem(at: file("slow"))
+        func calls(_ method: String) -> Int { log("calls").split(separator:"\n").filter { $0 == method }.count }
+        let initial = calls("deviceInfo")
+        try Data().write(to:file("warming"))
+        _ = try await u2.call(b, method:"deviceInfo", params:[])
+        precondition(calls("deviceInfo") == initial + 2)
+        do { _ = try await u2.call(b, method:"pressKey", params:["home"]); fatalError("unexpected input success") }
+        catch is U2RPCError { precondition(calls("pressKey") == 1) }
+        try Data().write(to:file("lost"))
+        do { _ = try await u2.call(b, method:"deviceInfo", params:[]); fatalError("lost response") }
+        catch { precondition(calls("deviceInfo") == initial + 3) }
+        try fm.removeItem(at:file("lost"))
+
+        try Data().write(to:file("warming"))
+        try Data().write(to:file("stuck"))
+        do { _ = try await u2.call(b, method:"deviceInfo", params:[]); fatalError("persistent startup failure") }
+        catch is U2RPCError { precondition((2...5).contains(calls("deviceInfo") - initial - 3)) }
+        let beforeStop = calls("deviceInfo")
+        let waiting = Task { try await u2.call(b, method:"deviceInfo", params:[]) }
+        try await wait { calls("deviceInfo") > beforeStop }
+        try await Task.sleep(for:.milliseconds(40))
+        u2.stop()
+        do { _ = try await waiting.value; fatalError("retry on stale device") }
+        catch is CancellationError { precondition(calls("deviceInfo") == beforeStop + 1) }
+        print("PASS  bounded deviceInfo warmup, stop during delay, no replay of actions or lost replies")
     }
 }

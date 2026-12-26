@@ -40,7 +40,7 @@ CMD
 cp scrcpy-macos-aarch64-v5.1/scrcpy.png "$root/screen.png"
 chmod +x "$root"/bin/*
 core=(Sources/DroidDeck/{Android,Client,Storage}.swift)
-app=("${core[@]}" Sources/DroidDeck/{Store,FileBrowser,MCPTransport,MCPService,Uiautomator}.swift)
+app=("${core[@]}" Sources/DroidDeck/{Store,FileBrowser,MCPTransport,MCPService,MCPDevice,MCPElements,MCPTouch,MCPWatchers,MCPCatalog,MCPToolGuide,Uiautomator,MultiTouch}.swift)
 Scripts/swiftc.sh "${core[@]}" Tests/DroidDeckTests/{Run,StorageTests}.swift -o "$root/tests"
 "$root/tests" "$root"
 
@@ -48,8 +48,12 @@ Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/MCPTransport.swift Tests/DroidD
 "$root/mcp-transport"
 Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/Uiautomator.swift Tests/DroidDeckTests/UiautomatorTests.swift -o "$root/uiautomator"
 "$root/uiautomator"
-Scripts/swiftc.sh -whole-module-optimization "${app[@]}" Tests/DroidDeckTests/MCPServiceTests.swift -o "$root/mcp-service"
-"$root/mcp-service" "$root"
+Scripts/swiftc.sh -whole-module-optimization "${core[@]}" Sources/DroidDeck/MultiTouch.swift Tests/DroidDeckTests/MultiTouchTests.swift -o "$root/multi-touch"
+"$root/multi-touch"
+for suite in MCPElements MCPTouch MCPDevice MCPWatchers MCPService; do
+    Scripts/swiftc.sh -whole-module-optimization "${app[@]}" "Tests/DroidDeckTests/${suite}Tests.swift" -o "$root/$suite"
+    "$root/$suite" "$root"
+done
 
 Scripts/swiftc.sh -whole-module-optimization "${app[@]}" Tests/DroidDeckTests/FileBrowserTests.swift -o "$root/file-browser"
 "$root/file-browser" "$root"

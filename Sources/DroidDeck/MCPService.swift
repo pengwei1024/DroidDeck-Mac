@@ -6,8 +6,15 @@ import Combine
 @MainActor
 final class MCPService: ObservableObject {
     static let defaultPort: UInt16 = 17890
+    static let appVersion = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.1"
     private let transport = MCPTransport()
-    private let automation = Uiautomator()
+    private let automation: Uiautomator
+    let multiTouch: MultiTouchDriving
+    let heldTouch = HeldTouch()
+    let watchers = MCPWatchers()
+    @Published private(set) var watcherCount = 0
+    private var monitorTask: Task<Void, Never>?
+    private var polling = false
     private weak var store: Store?
     private var session = UUID()
     private var deviceGeneration = UUID()
@@ -15,12 +22,19 @@ final class MCPService: ObservableObject {
     @Published private(set) var failure: String?
     @Published private(set) var starting = false
     @Published private(set) var activeTool: String?
+    var isTouching: Bool { multiTouch.isRunning || heldTouch.isRunning }
     var endpoint: String? { port.map { "http://127.0.0.1:\($0)/mcp" } }
     var status: String {
         if starting { return "启动中" }
         if failure != nil { return "启动失败" }
         if let activeTool { return activeTool }
+        if watcherCount > 0 { return "监听中 · \(watcherCount)" }
         return port == nil ? "已暂停" : "运行中"
+    }
+
+    init(multiTouch: MultiTouchDriving? = nil) {
+        self.multiTouch = multiTouch ?? MultiTouch()
+        self.automation = Uiautomator { [heldTouch] in heldTouch.isRunning }
     }
 
     func start(store: Store, port requestedPort: UInt16? = nil) {
@@ -54,7 +68,9 @@ final class MCPService: ObservableObject {
 
     func deviceChanged() {
         deviceGeneration = UUID()
-        automation.stop()
+        stopWatchers()
+        multiTouch.stop()
+        heldTouch.release { [automation] in automation.stop() }
     }
 
     func stop() {
@@ -66,7 +82,7 @@ final class MCPService: ObservableObject {
         failure = nil
     }
 
-    private typealias Object = [String: Any]
+    typealias Object = [String: Any]
 
     private func handle(_ body: Data) async -> Data? {
         var id: Any = NSNull()
@@ -90,11 +106,10 @@ final class MCPService: ObservableObject {
         case "initialize":
             guard let version = params["protocolVersion"] as? String else { return error(-32602,"Missing protocolVersion") }
             let versions = MCPTransport.supportedVersions
-            let appVersion = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.1.0"
             return response("result", [
                 "protocolVersion": versions.contains(version) ? version : versions[0],
                 "capabilities": ["tools":["listChanged":false]],
-                "serverInfo": ["name":"droiddeck-uiautomator2","version":appVersion],
+                "serverInfo": ["name":"droiddeck-uiautomator2","version":Self.appVersion],
                 "instructions":"Use list_devices first. Only the device selected in DroidDeck can be controlled. Pass its serial to pin the target."
             ])
         case "ping": return response("result", [:])
@@ -104,7 +119,7 @@ final class MCPService: ObservableObject {
                   let arguments = (params["arguments"] ?? Object()) as? Object, tool.valid(arguments)
             else { return error(-32602,"Unknown tool or invalid arguments. See tools/list.") }
             do {
-                let result = try await invoke(name, arguments)
+                let result = try await invoke(tool, arguments)
                 return response("result", ["content":[result]])
             } catch {
                 return response("result", ["content":[["type":"text","text":error.localizedDescription]], "isError":true])
@@ -113,16 +128,22 @@ final class MCPService: ObservableObject {
         }
     }
 
-    private static func integer(_ value: Any?) -> Int? {
+    static func integer(_ value: Any?) -> Int? {
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
         return n as? Int
     }
 
-    private struct Tool {
+    enum ToolGroup { case core, element, touch, device, watcher }
+
+    struct Tool {
+        var group = ToolGroup.core
+        let validate: @MainActor (Object) -> Bool
         let name: String, description: String
         let fields: [String:Object], required: [String]
         let readOnly: Bool
-        init(_ name: String, _ description: String, _ fields: [String:Object] = [:], required: [String] = [], readOnly: Bool = false) {
+        init(_ name: String, _ description: String, _ fields: [String:Object] = [:], required: [String] = [],
+             readOnly: Bool = false, validate: @escaping @MainActor (Object) -> Bool = { _ in true }) {
+            self.validate = validate
             self.name = name
             self.description = description
             self.required = required
@@ -131,125 +152,211 @@ final class MCPService: ObservableObject {
             if name != "list_devices" { properties["serial"] = ["type":"string","description":"Must match the selected device if specified."] }
             self.fields = properties
         }
-        var schema: Object {
-            ["name":name, "description":description,
-             "annotations":["readOnlyHint":readOnly],
-             "inputSchema":["type":"object","properties":fields,"required":required,"additionalProperties":false] as Object]
+        var inputSchema: Object {
+            ["type":"object","properties":fields,"required":required,"additionalProperties":false]
         }
-        @MainActor func valid(_ args: Object) -> Bool {
-            guard required.allSatisfy({ args[$0] != nil }) else { return false }
-            for (key, value) in args {
-                guard let field = fields[key] else { return false }
-                switch field["type"] as? String {
-                case "integer":
-                    guard let n = MCPService.integer(value), n >= (field["minimum"] as? Int ?? 0),
-                          n <= (field["maximum"] as? Int ?? 65535) else { return false }
-                case "boolean":
-                    guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return false }
-                case "string":
-                    guard let text = value as? String, text.utf8.count <= 16384, !text.contains("\0"),
-                          key == "value" || !text.isEmpty else { return false }
-                    if let choices = field["enum"] as? [String], !choices.contains(text) { return false }
-                default: return false
+        var schema: Object {
+            ["name":name, "description":description, "annotations":["readOnlyHint":readOnly], "inputSchema":inputSchema]
+        }
+        @MainActor func valid(_ args: Object) -> Bool { valid(args, against: inputSchema) && validate(args) }
+
+        @MainActor private func valid(_ value: Any, against field: Object, key: String? = nil) -> Bool {
+            switch field["type"] as? String {
+            case "object":
+                guard let args = value as? Object, let fields = field["properties"] as? [String:Object],
+                      (field["required"] as? [String] ?? []).allSatisfy({ args[$0] != nil }) else { return false }
+                return args.allSatisfy { key, child in
+                    guard let property = fields[key] else { return false }
+                    return valid(child, against: property, key: key)
                 }
+            case "array":
+                guard let items = value as? [Any], let item = field["items"] as? Object,
+                      let min = field["minItems"] as? Int, let max = field["maxItems"] as? Int,
+                      (min...max).contains(items.count) else { return false }
+                return items.allSatisfy { valid($0, against: item) }
+            case "integer":
+                guard let n = MCPService.integer(value) else { return false }
+                return n >= (field["minimum"] as? Int ?? 0) && n <= (field["maximum"] as? Int ?? 65535)
+            case "number":
+                guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return false }
+                return n.doubleValue >= ((field["minimum"] as? NSNumber)?.doubleValue ?? 0)
+                    && n.doubleValue <= ((field["maximum"] as? NSNumber)?.doubleValue ?? 65535)
+            case "boolean":
+                guard let n = value as? NSNumber else { return false }
+                return CFGetTypeID(n) == CFBooleanGetTypeID()
+            case "string":
+                guard let text = value as? String, text.utf8.count <= 16384, !text.contains("\0"),
+                      key == "value" || !text.isEmpty else { return false }
+                if let limit = field["maxLength"] as? Int, text.unicodeScalars.count > limit { return false }
+                if let min = field["minLength"] as? Int, text.unicodeScalars.count < min { return false }
+                return (field["enum"] as? [String])?.contains(text) ?? true
+            default: return false
             }
-            return true
         }
     }
 
-    private static let tools: [Tool] = {
-        let point: Object = ["type":"integer","minimum":0,"maximum":65535]
-        let duration: Object = ["type":"integer","minimum":10,"maximum":5000]
-        let string: Object = ["type":"string"]
-        let selector: [String:Object] = ["text":string,"textContains":string,"resourceId":string,"description":string,"className":string,
-                                         "instance":["type":"integer","minimum":0,"maximum":4096]]
-        let keys = ["home","back","left","right","up","down","center","menu","search","enter","delete","recent","volume_up","volume_down","volume_mute"]
-        return [
+    static let tools: [Tool] = {
+        let core = [
             Tool("list_devices","List ADB devices and the current selection.",readOnly:true),
             Tool("device_info","Read UIAutomator2 device info including display dimensions.",readOnly:true),
             Tool("current_app","Get the foreground package and activity.",readOnly:true),
             Tool("screenshot","Capture the screen as a PNG image.",readOnly:true),
             Tool("dump_hierarchy","Read the current UI hierarchy as XML.",["compressed":["type":"boolean"]],readOnly:true),
-            Tool("find_element","Read bounds and properties. Provide at least one selector. instance is zero-based.",selector,readOnly:true),
-            Tool("click_element","Tap the visible center of a control. Provide at least one selector.",selector),
-            Tool("click","Tap at screen pixel coordinates. Set durationMs for a long press.",["x":point,"y":point,"durationMs":duration],required:["x","y"]),
-            Tool("swipe","Swipe in screen pixels. Duration defaults to 300 ms.",["x1":point,"y1":point,"x2":point,"y2":point,"durationMs":duration],required:["x1","y1","x2","y2"]),
-            Tool("press","Press an Android key.",["key":["type":"string","enum":keys]],required:["key"]),
-            Tool("set_text","Replace text in the matched field, or the focused field if no selector. Pass an empty value to clear.",selector.merging(["value":string]) { _,v in v },required:["value"])
         ]
+        let groups: [(ToolGroup, [Tool])] = [
+            (.core, core), (.element, elementTools), (.touch, touchTools),
+            (.device, deviceTools), (.watcher, watcherTools)
+        ]
+        return groups.flatMap { group, tools in tools.map { tool in
+            var entry = tool
+            entry.group = group
+            return entry
+        }}
     }()
 
-    private func selector(_ args: Object, allowFocused: Bool) throws -> Object {
-        var mask = 0
-        var selector: Object = ["childOrSibling":[String](), "childOrSiblingSelector":[Object]()]
-        for (key, bit) in ["text":1,"textContains":2,"className":16,"description":64,"resourceId":0x200000] {
-            if let value = args[key] { mask |= bit; selector[key] = value }
+    /// Pin a sequence of RPCs to the selection that started it. A switch during
+    /// a lookup must prevent a later click, even if the same serial reconnects.
+    @MainActor
+    struct ActionContext {
+        let client: Client
+        private let verify: () throws -> Void
+        private let call: (String, [Any]) async throws -> Any
+        private let poll: (() async throws -> Void)?
+        var monitoring: Bool { poll != nil }
+
+        init(client: Client, check: @escaping () throws -> Void, call: @escaping (String, [Any]) async throws -> Any,
+             poll: (() async throws -> Void)? = nil) {
+            self.client = client
+            self.verify = check
+            self.call = call
+            self.poll = poll
         }
-        if mask == 0 {
-            guard allowFocused, args["instance"] == nil else { throw Failure("请提供文本、资源 ID、描述或类名来定位控件。") }
-            mask = 0x020000
-            selector["focused"] = true
+
+        func check() throws {
+            try Task.checkCancellation()
+            try verify()
         }
-        if let index = args["instance"] { mask |= 0x01000000; selector["instance"] = index }
-        selector["mask"] = mask
-        return selector
+
+        func rpc(_ method: String, _ params: [Any] = []) async throws -> Any {
+            try check()
+            let result = try await call(method, params)
+            try check()
+            return result
+        }
+
+        func pollWatchers() async throws {
+            try check()
+            try await poll?()
+            try check()
+        }
     }
 
-    private func invoke(_ name: String, _ args: Object) async throws -> Object {
-        func text(_ value: String) -> Object { ["type":"text", "text":value] }
-        func json(_ value: Any) throws -> Object {
-            if let message = value as? String { return text(message) }
-            return text(String(decoding:try JSONSerialization.data(withJSONObject:value,options:[.fragmentsAllowed,.sortedKeys]), as:UTF8.self))
+    private func context(_ client: Client, generation: UUID, monitor: Bool) -> ActionContext {
+        var poll: (() async throws -> Void)?
+        if monitor && watcherCount > 0 {
+            poll = { [weak self] in await self?.pollWatchers(client, generation: generation) }
         }
+        return ActionContext(client: client, check: { [weak self] in
+            guard let self, self.deviceGeneration == generation, self.store?.selected == client.serial,
+                  self.store?.ready == true else { throw Failure("目标设备已更改。") }
+        }, call: { [automation] method, params in
+            try await automation.call(client, method: method, params: params)
+        }, poll: poll)
+    }
+
+    func stopWatchers() {
+        monitorTask?.cancel()
+        monitorTask = nil
+        watchers.reset()
+        watcherCount = 0
+    }
+
+    private func scheduleWatchers(_ client: Client, generation: UUID) {
+        watcherCount = watchers.activeCount
+        guard watcherCount > 0, monitorTask == nil else { return }
+        monitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.deviceGeneration == generation else { return }
+                if self.activeTool == nil { await self.pollWatchers(client, generation: generation) }
+                guard !Task.isCancelled, self.deviceGeneration == generation else { return }
+                if self.watcherCount == 0 { self.monitorTask = nil; return }
+                do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
+            }
+        }
+    }
+
+    private func pollWatchers(_ client: Client, generation: UUID) async {
+        guard !polling, !isTouching, watcherCount > 0, deviceGeneration == generation else { return }
+        polling = true
+        defer { polling = false }
+        await watchers.poll(context(client, generation: generation, monitor: false))
+        watcherCount = watchers.activeCount
+    }
+
+    private static func content(_ value: Any) throws -> Object {
+        if let text = value as? String { return ["type":"text", "text":text] }
+        let data = try JSONSerialization.data(withJSONObject:value, options:[.fragmentsAllowed,.sortedKeys])
+        return ["type":"text", "text":String(decoding:data, as:UTF8.self)]
+    }
+
+    private func invoke(_ tool: Tool, _ args: Object) async throws -> Object {
+        let name = tool.name
         guard let store else { throw Failure("DroidDeck 已退出。") }
         if name == "list_devices" {
-            return try json(store.devices.map { ["serial":$0.id,"model":$0.model,"state":$0.state,"selected":$0.id == store.selected] as Object })
+            return try Self.content(store.devices.map {
+                ["serial":$0.id,"model":$0.model,"state":$0.state,"selected":$0.id == store.selected] as Object
+            })
         }
         guard store.ready else { throw Failure("请先在 DroidDeck 中连接并选择已授权的设备。") }
         let client = store.client, generation = deviceGeneration
-        if let serial = args["serial"] as? String, serial != client.serial { throw Failure("设备与 DroidDeck 当前选择不一致，请重新确认目标设备。") }
+        if let serial = args["serial"] as? String, serial != client.serial {
+            throw Failure("设备与 DroidDeck 当前选择不一致，请重新确认目标设备。")
+        }
+        // Allow inspection and revocation even while a foreground wait is running.
+        if name == "list_watchers" { return try Self.content(watchers.list()) }
+        if name == "stop_watcher" {
+            let stopped = watchers.stop(args["id"] as? String)
+            watcherCount = watchers.activeCount
+            return try Self.content(stopped)
+        }
+        guard !heldTouch.isRunning || ["touch_move","touch_up","screenshot"].contains(name) else {
+            throw Failure("仍有触点按下，请先调用 touch_up。")
+        }
         guard activeTool == nil else { throw Failure("设备正在执行其他 MCP 请求，请稍后重试。") }
         activeTool = name
         defer { activeTool = nil }
-        func rpc(_ method: String, _ params: [Any] = []) async throws -> Any {
-            try Task.checkCancellation()
-            guard generation == deviceGeneration else { throw Failure("目标设备已更改。") }
-            return try await automation.call(client,method:method,params:params)
+        let ctx = context(client, generation: generation, monitor: true)
+        while polling {
+            try ctx.check()
+            try await Task.sleep(for: .milliseconds(20))
         }
-        let result: Any
-        switch name {
-        case "current_app":
-            guard let app = try await client.activity() else { throw Failure("无法识别前台应用。") }
-            return try json(["package":app.package,"activity":app.name])
-        case "screenshot":
-            let data = try await client.shell(["screencap","-p"])
-            guard data.starts(with:[137,80,78,71,13,10,26,10]) else { throw Failure("截图失败。") }
-            return ["type":"image","mimeType":"image/png","data":data.base64EncodedString()]
-        case "device_info": return try await json(rpc("deviceInfo"))
-        case "dump_hierarchy": return try await json(rpc("dumpWindowHierarchy",[args["compressed"] as? Bool ?? false, 50]))
-        case "find_element","click_element":
-            let info = try await rpc("objInfo",[selector(args,allowFocused:false)])
-            if name == "find_element" { return try json(info) }
-            guard let item = info as? Object, let rect = (item["visibleBounds"] ?? item["bounds"]) as? [String:Int],
-                  let left = rect["left"], let right = rect["right"], let top = rect["top"], let bottom = rect["bottom"],
-                  left >= 0, top >= 0, left < right, top < bottom, right <= 65536, bottom <= 65536
-            else { throw Failure("没有可点击的可见控件。") }
-            result = try await rpc("click",[(left+right)/2, (top+bottom)/2])
-        case "click": result = try await rpc("click",["x","y","durationMs"].compactMap { args[$0] })
-        case "swipe":
-            let steps = max(2, (args["durationMs"] as? Int ?? 300) / 5)
-            result = try await rpc("swipe",["x1","y1","x2","y2"].compactMap { args[$0] } + [steps])
-        case "press":
-            guard let key = args["key"] as? String else { throw Failure("缺少按键名称。") }
-            result = try await rpc("pressKey",[key])
-        case "set_text":
-            let target = try selector(args,allowFocused:true)
-            guard let value = args["value"] as? String else { throw Failure("缺少文本内容。") }
-            if value.isEmpty { result = try await rpc("clearTextField",[target]) }
-            else { result = try await rpc("setText",[target,value]) }
-        default: throw Failure("未知工具。")
+        try ctx.check()
+
+        let value: Any
+        switch tool.group {
+        case .element: value = try await Self.runElement(name, args, ctx)
+        case .device: value = try await Self.runDevice(name, args, ctx)
+        case .touch: value = try await runTouch(name, args, ctx)
+        case .watcher:
+            value = try await watchers.run(name, args, ctx)
+            try ctx.check()
+            scheduleWatchers(client, generation: generation)
+        case .core:
+            switch name {
+            case "current_app":
+                guard let app = try await client.activity() else { throw Failure("无法识别前台应用。") }
+                value = ["package":app.package, "activity":app.name]
+            case "screenshot":
+                let data = try await client.shell(["screencap","-p"])
+                try ctx.check()
+                guard data.starts(with:[137,80,78,71,13,10,26,10]) else { throw Failure("截图失败。") }
+                return ["type":"image","mimeType":"image/png","data":data.base64EncodedString()]
+            case "device_info": value = try await ctx.rpc("deviceInfo")
+            case "dump_hierarchy": value = try await ctx.rpc("dumpWindowHierarchy",[args["compressed"] as? Bool ?? false, 50])
+            default: throw Failure("未知工具。")
+            }
         }
-        if result as? Bool == false { throw Failure("设备未能执行 \(name)。") }
-        return text("OK")
+        try ctx.check()
+        return try Self.content(value)
     }
 }

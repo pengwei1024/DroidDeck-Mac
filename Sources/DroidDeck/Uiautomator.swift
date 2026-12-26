@@ -8,9 +8,11 @@ final class Uiautomator {
     private var current: U2Request?
     private var owned: (client: Client, process: Process, path: String)?
     private var idle: Task<Void, Never>?
+    private let touching: () -> Bool
 
-    init(jar: URL? = nil) {
+    init(jar: URL? = nil, touching: @escaping () -> Bool = { false }) {
         self.jar = jar ?? Bundle.main.resourceURL?.appendingPathComponent("uiautomator2/u2.jar")
+        self.touching = touching
     }
 
     func call(_ client: Client, method: String, params: [Any]) async throws -> Any {
@@ -29,13 +31,17 @@ final class Uiautomator {
                     // Release Android's exclusive UI automation service between bursts of calls.
                     idle = Task { [weak self] in
                         do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                        // A held finger uses a separate, bounded U2 forward. Let
+                        // it deliver UP before releasing our Android process.
+                        while self?.touching() == true {
+                            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                        }
                         guard !Task.isCancelled else { return }
                         self?.stopAgent()
                     }
                 }
             }
         }
-        let data: Data
         do {
             try await request.open()
             if try await !request.alive() {
@@ -43,28 +49,34 @@ final class Uiautomator {
                 stopAgent()
                 try await launch(request)
             }
-            // A lost reply does not mean that a click or text edit failed. Never replay a POST.
-            let body = try JSONSerialization.data(withJSONObject: [
-                "jsonrpc": "2.0", "id": 1, "method": method, "params": params
-            ])
-            data = try await request.fetch("/jsonrpc/0", body: body)
+            // On some devices /ping becomes available just before UiAutomation
+            // can read the display. Only an explicit failure of this read is safe
+            // to repeat. Lost replies and input actions always propagate.
+            let deadline = DispatchTime.now() + .seconds(1)
+            var timeout: TimeInterval = 20
+            while true {
+                do {
+                    return try await request.rpc(method, params, timeout: timeout)
+                } catch let error as U2RPCError where method == "deviceInfo" && params.isEmpty
+                        && error.message == "java.lang.IllegalStateException" {
+                    guard DispatchTime.now() + .milliseconds(200) < deadline else { throw error }
+                    try await Task.sleep(for: .milliseconds(200))
+                    try request.check()
+                    let now = DispatchTime.now()
+                    guard now < deadline else { throw error }
+                    timeout = Double(deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1e9
+                }
+            }
+        } catch let error as U2RPCError {
+            // A selector miss leaves a perfectly usable server.
+            if current === request, error.message.contains("UiAutomation not connected") || error.message.contains("DeadObjectException") {
+                stopAgent()
+            }
+            throw error
         } catch {
             if current === request { stopAgent() }
             throw error
         }
-        guard let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              reply["id"] as? Int == 1 else { throw Failure("UIAutomator2 返回了无效响应。") }
-        if let error = reply["error"] as? [String: Any] {
-            // A selector miss leaves a perfectly usable server. Only restart a
-            // disconnected Android automation session, on the next call.
-            let message = error["message"] as? String ?? "执行失败"
-            if message.contains("UiAutomation not connected") || message.contains("DeadObjectException") {
-                stopAgent()
-            }
-            throw Failure("UIAutomator2 · \(message.prefix(360))")
-        }
-        guard let result = reply["result"] else { throw Failure("UIAutomator2 未返回结果。") }
-        return result
     }
 
     func stop() {
@@ -114,10 +126,14 @@ final class Uiautomator {
     }
 }
 
-/// Forward only for the lifetime of a single RPC. Never leave an unauthenticated
-/// port open on the Mac while MCP is idle.
+struct U2RPCError: LocalizedError {
+    let message: String
+    var errorDescription: String? { "UIAutomator2 · \(message.prefix(360))" }
+}
+
+/// Keep a forward only for the lifetime of one request or a bounded touch sequence.
 @MainActor
-private final class U2Request {
+final class U2Request {
     let client: Client
     private let session: URLSession
     private var port: UInt16?
@@ -161,14 +177,30 @@ private final class U2Request {
         }
     }
 
-    func fetch(_ path: String, body: Data? = nil) async throws -> Data {
+    func rpc(_ method: String, _ params: [Any], timeout: TimeInterval = 20) async throws -> Any {
+        // A lost reply does not mean an action failed. Send each POST only once.
+        let body = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": 1, "method": method, "params": params
+        ])
+        let data = try await fetch("/jsonrpc/0", body: body, timeout: timeout)
+        guard let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              reply["id"] as? Int == 1 else { throw Failure("UIAutomator2 返回了无效响应。") }
+        if let error = reply["error"] as? [String: Any] {
+            throw U2RPCError(message: error["message"] as? String ?? "执行失败")
+        }
+        guard let result = reply["result"] else { throw Failure("UIAutomator2 未返回结果。") }
+        return result
+    }
+
+    private func fetch(_ path: String, body: Data? = nil, timeout: TimeInterval = 1.5) async throws -> Data {
         try check()
         guard let port, let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { throw CancellationError() }
-        var req = URLRequest(url: url, timeoutInterval: body == nil ? 1.5 : 20)
+        var req = URLRequest(url: url, timeoutInterval: timeout)
         req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if let body {
             req.httpMethod = "POST"
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            // The bundled server decodes JSON as ASCII unless the charset is explicit.
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
             req.httpBody = body
         }
         let (data, response) = try await session.data(for: req)
