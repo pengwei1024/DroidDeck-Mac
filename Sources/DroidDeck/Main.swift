@@ -67,6 +67,9 @@ struct Root: View {
                     Text(s.page.rawValue).font(.system(size:24,weight:.bold))
                     Spacer()
                     if let operation = s.operation { ProgressView().controlSize(.small); Text(operation).foregroundColor(.muted).lineLimit(1) }
+                    if s.exportingAPK {
+                        IconButton("xmark.circle","取消导出安装包") { s.cancelAPKExport() }
+                    }
                     if let start = s.recordingSince {
                         Button { s.toggle(true) } label: {
                             HStack { Image(systemName:"stop.circle.fill"); Text(start,style:.timer).monospacedDigit().fixedSize() }.foregroundColor(.ruby)

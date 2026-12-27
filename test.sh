@@ -40,10 +40,14 @@ CMD
 cp scrcpy-macos-aarch64-v5.1/scrcpy.png "$root/screen.png"
 chmod +x "$root"/bin/*
 core=(Sources/DroidDeck/{Android,Client,Storage}.swift)
-app=("${core[@]}" Sources/DroidDeck/{Store,FileBrowser,ADBShell,MCPADB,MCPTransport,MCPService,MCPDevice,MCPElements,MCPTouch,MCPWatchers,MCPCatalog,MCPToolGuide,Uiautomator,MultiTouch}.swift)
+app=("${core[@]}" Sources/DroidDeck/{Store,FileBrowser,WirelessProbe,WirelessForm,APKExport,ADBShell,MCPADB,MCPTransport,MCPService,MCPDevice,MCPElements,MCPTouch,MCPWatchers,MCPCatalog,MCPToolGuide,Uiautomator,MultiTouch}.swift)
 Scripts/swiftc.sh "${core[@]}" Tests/DroidDeckTests/{Run,StorageTests}.swift -o "$root/tests"
 "$root/tests" "$root"
 
+Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/WirelessProbe.swift Tests/DroidDeckTests/WirelessProbeTests.swift -o "$root/wireless-probe"
+"$root/wireless-probe"
+Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/APKExport.swift Tests/DroidDeckTests/APKExportTests.swift -o "$root/apk-export"
+"$root/apk-export"
 Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/ADBShell.swift Tests/DroidDeckTests/ADBShellTests.swift -o "$root/adb-shell"
 "$root/adb-shell"
 Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/MCPTransport.swift Tests/DroidDeckTests/MCPTransportTests.swift -o "$root/mcp-transport"
@@ -52,7 +56,7 @@ Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/Uiautomator.swift Tests/DroidDe
 "$root/uiautomator"
 Scripts/swiftc.sh -whole-module-optimization "${core[@]}" Sources/DroidDeck/MultiTouch.swift Tests/DroidDeckTests/MultiTouchTests.swift -o "$root/multi-touch"
 "$root/multi-touch"
-for suite in MCPElements MCPTouch MCPDevice MCPWatchers MCPService; do
+for suite in MCPElements MCPTouch MCPDevice MCPWatchers MCPService WirelessForm; do
     Scripts/swiftc.sh -whole-module-optimization "${app[@]}" "Tests/DroidDeckTests/${suite}Tests.swift" -o "$root/$suite"
     "$root/$suite" "$root"
 done

@@ -38,6 +38,21 @@ struct AppsView: View {
             s.toast("已发送启动请求")
         }
     }
+    private func exportPackage(_ name: String) {
+        s.exportPackage(name) { plan in
+            let panel = NSSavePanel()
+            let ext = plan.fileExtension
+            panel.title = "导出安装包"
+            panel.prompt = "导出"
+            panel.nameFieldStringValue = "\(plan.package).\(ext)"
+            panel.allowedContentTypes = [UTType(filenameExtension:ext) ?? .data]
+            panel.canCreateDirectories = true
+            panel.message = plan.paths.count > 1
+                ? "此应用包含 \(plan.paths.count) 个 APK。将基础包和分包一起保存为 ZIP，不含用户数据。"
+                : "保存设备上的原始 APK，不含用户数据。"
+            return panel.runModal() == .OK ? panel.url : nil
+        }
+    }
     var body: some View {
         VStack(spacing:16) {
             HStack(spacing:12) {
@@ -50,7 +65,7 @@ struct AppsView: View {
             VStack(spacing:0) {
                 HStack {
                     Text("应用包名 · \(filtered.count)"); Spacer()
-                    Text("复制    /    启动    /    停止    /    私有目录").font(.system(size:12))
+                    Text("应用操作").font(.system(size:12))
                 }.foregroundColor(.muted).rowLine()
                 if loading { ProgressView().frame(maxWidth:.infinity,maxHeight:.infinity) }
                 else if filtered.isEmpty { Empty(icon:"square.stack.3d.up",title:"未找到应用",hint:"可切换到全部应用，或调整搜索词。") }
@@ -66,6 +81,9 @@ struct AppsView: View {
                                     IconButton("doc.on.doc","复制包名"){ s.copy(name) }
                                     IconButton("play","启动应用"){ launch(name) }.disabled(s.busy)
                                     IconButton("stop","强制停止"){ stop = name }.disabled(s.busy)
+                                    Button { exportPackage(name) } label: {
+                                        Label("导出安装包",systemImage:"square.and.arrow.down")
+                                    }.buttonStyle(TextAction()).fixedSize().disabled(s.busy)
                                     Button("私有目录"){ s.openFiles(name) }.buttonStyle(TextAction())
                                 }.rowLine()
                             }

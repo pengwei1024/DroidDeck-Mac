@@ -43,9 +43,15 @@ final class Store: ObservableObject {
     @Published var scanning = false
     @Published var querying = false
     @Published var showConnect = false
+    @Published private(set) var wirelessAddress: WirelessEndpoint?
+    @Published private(set) var readingAddress = false
+    private(set) var lastWirelessAddress: WirelessEndpoint?
+    private var addressTask: Task<Void,Never>?
     @Published var showGuide = false
     @Published var notice: Notice?
     @Published var operation: String?
+    private var exportTask: Task<Void,Never>?
+    var exportingAPK: Bool { exportTask != nil }
     @Published var files = FileBrowser()
     @Published var following = true
     @Published var media: [URL] = []
@@ -62,6 +68,7 @@ final class Store: ObservableObject {
     private var monitor: Task<Void,Never>?
     var device: Device? { devices.first { $0.id == selected } }
     var ready: Bool { device?.ready == true }
+    var canReadAddress: Bool { ready && !selected.hasPrefix("emulator-") }
     var client: Client { Client(tools: tools, serial: selected) }
     var busy: Bool { operation != nil }
     var locked: Bool { recorder != nil || mirror != nil || busy }
@@ -105,12 +112,31 @@ final class Store: ObservableObject {
     }
     func change(_ id: String) {
         mcp.deviceChanged()
+        exportTask?.cancel()
+        addressTask?.cancel()
+        readingAddress = false
+        wirelessAddress = nil
         selected = id
         generation = UUID()
         info = Info(); activity = nil; querying = false
         files.invalidate()
         files = FileBrowser()
-        if ready { Task { await details(); await foreground() } }
+        if ready {
+            refreshAddress()
+            Task { await details(); await foreground() }
+        }
+    }
+    func refreshAddress() {
+        guard canReadAddress, !readingAddress else { return }
+        let request = generation, phone = client
+        readingAddress = true
+        addressTask = Task { [weak self] in
+            let address = try? await phone.wirelessEndpoint()
+            guard !Task.isCancelled, let self, self.generation == request, self.selected == phone.serial else { return }
+            if let address { self.lastWirelessAddress = address }
+            self.wirelessAddress = address
+            self.readingAddress = false
+        }
     }
     func details() async {
         let request = generation
@@ -140,6 +166,31 @@ final class Store: ObservableObject {
             do { try await work(active) } catch { self.error = error.localizedDescription }
         }
     }
+    func exportPackage(_ name: String, chooseDestination: @escaping (APKExport) -> URL?) {
+        guard ready, !busy else { return }
+        let request = generation, phone = client
+        operation = "正在读取安装包"
+        exportTask = Task {
+            defer { exportTask = nil; operation = nil }
+            do {
+                let plan = try await phone.apkExport(name)
+                try Task.checkCancellation()
+                guard let file = chooseDestination(plan) else { return }
+                try Task.checkCancellation()
+                operation = "正在导出安装包"
+                try await phone.exportAPK(plan, to:file) { done,total in
+                    Task { @MainActor [weak self] in
+                        guard let self, request == self.generation, self.exportingAPK, total > 1 else { return }
+                        self.operation = done == total ? "正在打包 ZIP" : "正在导出安装包 \(done)/\(total)"
+                    }
+                }
+                toast("已导出 \(file.lastPathComponent)", file:file)
+            } catch is CancellationError {
+                toast("已取消导出安装包")
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+    func cancelAPKExport() { exportTask?.cancel() }
     func openFiles(_ name: String) { files.setPrivate(name); page = .files }
     func toast(_ message: String, file: URL? = nil) {
         let msg = Notice(message: message, file: file)
@@ -258,6 +309,8 @@ final class Store: ObservableObject {
     }
     func shutdown() {
         monitor?.cancel()
+        exportTask?.cancel()
+        addressTask?.cancel()
         monitor = nil
         mcp.stop()
         files.invalidate()

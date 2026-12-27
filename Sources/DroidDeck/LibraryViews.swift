@@ -28,54 +28,110 @@ struct GuideView: View {
 struct ConnectView: View {
     @EnvironmentObject var s: Store
     @Environment(\.dismiss) var dismiss
-    @State private var pairing = false
-    @State private var address = ""
-    @State private var code = ""
+    @State private var form = WirelessForm()
     @State private var message = ""
     @State private var waiting = false
-    var valid: Bool {
-        guard let colon = address.lastIndex(of:":"), let port = Int(address[address.index(after:colon)...]), (1...65535).contains(port),
-              address.range(of: #"^([a-zA-Z0-9][a-zA-Z0-9.\-]*|\[[0-9a-fA-F:]+\]):[0-9]+$"#, options:.regularExpression) != nil else { return false }
-        return !pairing || (code.count == 6 && code.allSatisfy(\.isNumber))
-    }
-    func connect() {
-        waiting = true; message = ""
-        let target = address, pair = pairing, secret = code
+    @FocusState private var editingPort: Bool
+
+    private func connect() {
+        guard !waiting, let target = form.target else { return }
+        waiting = true
+        message = ""
+        let pair = form.pairing, secret = form.code
         Task {
             defer { waiting = false }
             do {
-                let raw = try await s.tools.run([pair ? "pair":"connect",target],timeout:30,input:pair ? Data((secret+"\n").utf8) : nil)
+                let raw = try await s.tools.run([pair ? "pair":"connect",target],timeout:30,
+                                                input:pair ? Data((secret+"\n").utf8) : nil)
                 let reply = String(decoding:raw,as:UTF8.self)
                 if pair {
                     guard reply.localizedCaseInsensitiveContains("successfully paired") else { throw Failure(reply) }
-                    pairing = false; code = ""; address = ""
-                    message = "配对成功，请填写无线调试主页上的连接地址。"
+                    form.paired()
+                    message = "配对成功，请核对无线调试主页上的连接端口。"
+                    s.refreshAddress()
                 } else {
                     guard reply.lowercased().contains("connected to") else { throw Failure(reply) }
                     await s.scan()
-                    if !s.locked && s.devices.contains(where:{$0.id == target}) { s.change(target) }
+                    if !s.locked && s.selected != target && s.devices.contains(where:{$0.id == target && $0.ready}) { s.change(target) }
                     dismiss()
                 }
             } catch { message = error.localizedDescription }
         }
     }
+
+    private var suggestion: some View {
+        HStack(spacing:10) {
+            if s.readingAddress {
+                ProgressView().controlSize(.small)
+                Text("正在读取手机的 Wi-Fi 地址…")
+            } else if let address = s.wirelessAddress {
+                Image(systemName:"wifi").foregroundColor(.mintText)
+                Text(s.device?.model ?? "当前设备").lineLimit(1).truncationMode(.middle)
+                Text(address.host).mono(12).textSelection(.enabled)
+                if form.host != address.host || form.connectionPort != (address.port.map(String.init) ?? "") {
+                    Spacer()
+                    Button("使用此地址") { form.suggest(address,explicit:true) }.buttonStyle(TextAction()).fixedSize()
+                }
+            } else if s.canReadAddress {
+                Image(systemName:"wifi.slash")
+                Text("未获取到 Wi-Fi 地址，请检查手机网络或手动输入。")
+            } else {
+                Image(systemName:"keyboard")
+                Text("未连接已授权的手机，请手动输入。")
+                Spacer()
+                if let last = s.lastWirelessAddress {
+                    Button("填入上次 IP") {
+                        form.suggest(WirelessEndpoint(host:last.host,port:nil),explicit:true)
+                    }.buttonStyle(TextAction()).fixedSize().help(last.host)
+                }
+            }
+            if s.canReadAddress && !s.readingAddress {
+                Spacer(minLength:0)
+                IconButton("arrow.clockwise","重新读取手机 Wi-Fi 地址") { s.refreshAddress() }
+            }
+        }.font(.system(size:12)).foregroundColor(.muted).frame(maxWidth:.infinity,minHeight:30,alignment:.leading)
+            .padding(.horizontal,11).padding(.vertical,6).background(Color.sidebar,in:RoundedRectangle(cornerRadius:10))
+    }
+
     var body: some View {
         VStack(alignment:.leading,spacing:16) {
             Text("无线调试").font(.title2.bold())
-            Picker("",selection:$pairing) { Text("连接设备").tag(false); Text("首次配对").tag(true) }
+            Picker("",selection:Binding(get:{ form.pairing },set:{
+                form.pairing = $0
+                form.code = ""
+                message = ""
+            })) { Text("连接设备").tag(false); Text("首次配对").tag(true) }
                 .labelsHidden().pickerStyle(.segmented)
-            Text(pairing ? "在手机「无线调试」中点「使用配对码配对设备」，填写弹窗里的地址和配对码。" : "让手机和 Mac 在同一网络。填写「无线调试」主页的 IP 地址和端口。首次使用 Android 11 及以上设备，请先配对。")
+            suggestion
+            HStack(alignment:.top,spacing:12) {
+                VStack(alignment:.leading,spacing:7) {
+                    Text("手机 IP 地址").fontWeight(.medium)
+                    TextField("输入 IP 或粘贴 IP:端口",text:Binding(get:{ form.host },set:{
+                        if form.setHost($0) { editingPort = true }
+                    })).field()
+                }
+                VStack(alignment:.leading,spacing:7) {
+                    Text(form.pairing ? "配对端口" : "连接端口").fontWeight(.medium)
+                    TextField(form.pairing ? "必填" : "默认 5555",text:Binding(get:{ form.port },set:{ form.setPort($0) }))
+                        .focused($editingPort).field()
+                }.frame(width:124)
+            }
+            if form.pairing { SecureField("6 位配对码",text:$form.code).field() }
+            Text(form.pairing ? "在手机「无线调试」中点「使用配对码配对设备」，填写弹窗中的配对端口和配对码。"
+                 : "让手机和 Mac 连接同一网络。Android 11 及以上首次使用请先配对，再填写「无线调试」主页上的连接端口。")
                 .foregroundColor(.muted).fixedSize(horizontal:false,vertical:true).lineSpacing(4)
-            TextField("IP 地址:端口，例如 192.168.1.8:37841",text:$address).field()
-            if pairing { SecureField("6 位配对码",text:$code).field() }
             if !message.isEmpty { Text(message).textSelection(.enabled).lineLimit(6) }
             HStack {
                 if waiting { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("取消"){ dismiss() }.keyboardShortcut(.cancelAction)
-                Button(pairing ? "配对" : "连接"){ connect() }.keyboardShortcut(.defaultAction).disabled(!valid)
+                Button(form.pairing ? "配对" : "连接"){ connect() }.keyboardShortcut(.defaultAction).disabled(form.target == nil)
             }
-        }.disabled(waiting).interactiveDismissDisabled(waiting).padding(26).frame(width:440)
+        }.disabled(waiting).interactiveDismissDisabled(waiting).padding(26).frame(width:462)
+            .onAppear { s.refreshAddress() }
+            .onChange(of:s.wirelessAddress,initial:true) { _, address in
+                if !waiting { form.suggest(address) }
+            }
     }
 }
 
