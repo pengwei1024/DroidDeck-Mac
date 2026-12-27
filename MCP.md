@@ -123,7 +123,7 @@
 
 全静止的 `multi_swipe` 轨迹显式传入至少 100 毫秒的 `durationMs` 也会按长按处理。长按优先使用 Android 内置的 [uinput 测试命令](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/cmds/uinput/README.md) 临时注册触屏，结束后注销。设备缺少该命令或写入权限时使用 scrcpy，部分系统手势可能不识别这种输入。可在返回结果的 `backend` 字段查看本次所用通道。发送按下事件后若回执丢失，服务会尝试释放触点，不会再次执行手势。
 
-在小米 M2012K11AC（Android 11、MIUI 12.5）上，开启「三指下滑截屏」时，系统会在第三个触点按下后取消应用内手势，横滑、上滑和静止长按都会受影响。此时 `multi_swipe` 的文本结果和 `multi_long_press` 的 `warning` 字段会提示可能存在冲突。请核对应用实际响应。需要应用内三指手势时，可手动暂时关闭该快捷手势。DroidDeck 不会自行更改设置或重放手势。
+在小米 MIX 2（Android 9、MIUI 10）和 M2012K11AC（Android 11、MIUI 12.5）上，开启「三指下滑截屏」时，系统会在第三个触点按下后取消应用内手势，横滑、上滑和静止长按都会受影响。此时 `multi_swipe` 的文本结果和 `multi_long_press` 的 `warning` 字段会提示可能存在冲突。请核对应用实际响应。需要应用内三指手势时，可手动暂时关闭该快捷手势。DroidDeck 不会自行更改设置或重放手势。
 
 ## 文本输入、按键和系统操作
 
@@ -140,7 +140,7 @@
 ```
 
 - `editor_action` 支持 `go`、`search`、`send`、`next`、`done`、`previous`。设备须已选用 [UIAutomator2 AdbKeyboard](https://github.com/openatx/uiautomator2/blob/master/uiautomator2/_input.py)。DroidDeck 不会自动安装或切换输入法。普通回车可用 `press` 的 `enter`。
-- `press` 支持 `power`、`camera`、`home`、`back` 等常用按键。`press_keycode` 可指定 `metaState` 或 `longPress`。`key_combination` 按修饰键在前的顺序传 2–8 个不同的 Android 键码，支持 `input keycombination` 的设备可指定 `durationMs`。部分旧系统只支持修饰键加一个普通按键。此时请省略时长，DroidDeck 会用 `pressKeyCode` 传递修饰状态，结果中的 `backend` 会注明此方式。
+- `press` 支持 `power`、`camera`、`home`、`back` 等常用按键。`press_keycode` 可指定 `metaState` 或 `longPress`。`key_combination` 按修饰键在前的顺序传 2–8 个不同的 Android 键码，支持 `input keycombination` 的设备可指定 `durationMs`。部分旧系统（如实测的 Android 9 和 11）只支持修饰键加一个普通按键。此时请省略时长，DroidDeck 会用 `pressKeyCode` 传递修饰状态，结果中的 `backend` 会注明此方式。
 - `open_notification` 打开通知栏，`open_quick_settings` 打开快捷设置。`screen_on` 亮屏但不会解锁，`screen_off` 息屏。`set_orientation` 的 `orientation` 可取 `natural`、`left` 或 `right`。`freeze_rotation` 传 `{"freeze":true}` 锁定当前方向，传 `false` 允许自动旋转。
 
 ## 自动处理弹窗与监听界面

@@ -213,9 +213,12 @@ extension MCPService {
     private func threeFingerWarning(_ count: Int, _ context: ActionContext) async -> String? {
         guard count == 3, (try? context.check()) != nil else { return nil }
         let check = #"""
-        if [ "$(getprop ro.miui.ui.version.name)" = V125 ] && [ "$(getprop ro.build.version.sdk)" = 30 ]; then
-          settings get system three_gesture_down
-        fi
+        case "$(getprop ro.miui.ui.version.name):$(getprop ro.build.version.sdk)" in
+          V125:30) settings get system three_gesture_down ;;
+          V10:28)
+            # MIUI 10 may use the built-in default even when the setting is null.
+            dumpsys window policy | sed -n 's/^[[:space:]]*mThreeGestureDown=//p' ;;
+        esac
         """#
         guard let data = try? await context.client.shell(["sh","-c",check],timeout:1.5),
               String(decoding:data,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines) == "screen_shot"
@@ -229,9 +232,11 @@ extension MCPService {
         guard start.x != end.x, start.y != end.y else { throw Failure("选框需要有宽度和高度。") }
         func overlayFocused() async throws -> Bool {
             try context.check()
-            let focus = try await context.client.text(["sh","-c","dumpsys window displays | grep 'mCurrentFocus='"])
+            // On Android 9 the displays subcommand omits the focus record.
+            let focus = try await context.client.text(["sh","-c",
+                "dumpsys window displays | grep 'mCurrentFocus=' || dumpsys window | grep 'mCurrentFocus='"])
             try context.check()
-            return focus.hasSuffix(" PartialScreenshot}")
+            return focus.split(whereSeparator:\.isNewline).count == 1 && focus.hasSuffix(" PartialScreenshot}")
         }
         try context.check()
         let setting = try await context.client.text(["settings","get","system","three_gesture_long_press"])

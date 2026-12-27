@@ -24,6 +24,9 @@ struct MCPDeviceTests {
         assert sys.argv[1:5] == ['-s','ABC','shell','-T']
         a = shlex.split(sys.argv[5])
         mode = Path('mode').read_text()
+        if a[:4] == ['sh','-c','exec input "$@" 2>&1','input']:
+            os.dup2(1,2)
+            a = a[3:]
         with Path('log').open('a') as log: print(*a,file=log)
         if a[:3] == ['cmd','package','resolve-activity']:
             assert a[3:] == ['--brief','--user','current','-a','android.intent.action.MAIN',
@@ -49,11 +52,12 @@ struct MCPDeviceTests {
             if mode == 'old':
                 print('Usage: input ...')
             elif len(a) == 1:
+                if mode == 'stderrLegacy': sys.stdout = sys.stderr
                 print('Usage: input [<source>] [-d DISPLAY_ID] <command> [<arg>...]')
                 print('      keyevent [--longpress] <key code number or name>')
                 print('      tap <x> <y>')
-                if mode != 'legacyInput': print('      keycombination [-t durationms] <key code>...')
-            elif mode == 'legacyInput':
+                if mode not in ('legacyInput','stderrLegacy'): print('      keycombination [-t durationms] <key code>...')
+            elif mode in ('legacyInput','stderrLegacy','stderrError'):
                 print('Error: Error: Unknown command: keycombination',file=sys.stderr)
             elif mode == 'denied':
                 sys.exit('Input denied')
@@ -215,6 +219,18 @@ struct MCPDeviceTests {
         precondition(calls.count == beforeChords + 3)
         precondition(commands().dropFirst(beforeLegacy).allSatisfy { $0 == "input" })
         print("OK  legacy shortcuts use one key plus meta state, reject holds and never replay")
+
+        try mode("stderrLegacy")
+        let previousKeys = calls.count
+        let android9 = try await invoke("key_combination",["keyCodes":[113,29]]) as! JSON
+        precondition(android9["backend"] as? String == "pressKeyCode")
+        precondition(calls.last?.1 as? [Int] == [29,0x3000] && commands().last == "input")
+        try await fails("key_combination",["keyCodes":[113,29],"durationMs":120])
+        try mode("stderrError")
+        try await fails("key_combination",["keyCodes":[113,29]])
+        precondition(commands().suffix(2) == ["input","input keycombination 113 29"])
+        precondition(calls.count == previousKeys + 1)
+        print("OK  Android 9 stderr-only help and exit-zero input errors without replay")
 
         try mode("other")
         try await fails("editor_action",["action":"done"])

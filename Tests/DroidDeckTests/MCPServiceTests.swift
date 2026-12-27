@@ -136,7 +136,7 @@ struct MCPServiceTests {
         try await checkGestureArguments(rpc)
         try await checkAutomation(in: fixture, multiTouch: multiTouch, call: call)
         try await checkActions(store, rpc: rpc, call: call)
-        try await checkLongPress(multiTouch, call:call)
+        try await checkLongPress(multiTouch, in:fixture, call:call)
         try await checkSelection(fixture, multiTouch, call:call)
 
         let malformed = try await post(Data("{".utf8))
@@ -308,7 +308,7 @@ struct MCPServiceTests {
         print("OK  MCP background popup handling, watcher revocation and device change")
     }
 
-    private static func checkLongPress(_ touch: FakeMultiTouch, call: (String, JSON, Bool) async throws -> JSON) async throws {
+    private static func checkLongPress(_ touch: FakeMultiTouch, in directory: URL, call: (String, JSON, Bool) async throws -> JSON) async throws {
         let starts = [270,540,809].map { ["x":$0,"y":768] }
         let expected = [270,540,809].map { TouchPoint(x:$0,y:768) }
         let percentages = [25,50,75].map { ["x":$0,"y":40] }
@@ -334,6 +334,21 @@ struct MCPServiceTests {
         precondition(touch.swipes.count == count + 1 && touch.swipes.last == moved)
         precondition(touch.durations.last == 450 && touch.holds.last == 850 && touch.holds.dropLast().allSatisfy { $0 == 0 })
         print("OK  MCP three-finger holds, timed stationary paths, coordinates and delay before moving")
+
+        let paths = starts.map { [$0,["x":$0["x"]!,"y":400]] }
+        touch.holdBackend = "scrcpy"
+        let pressCount = touch.presses.count, swipeCount = touch.swipes.count
+        for policy in ["screen_shot","none"] {
+            try policy.write(to:directory.appendingPathComponent("policy"),atomically:true,encoding:.utf8)
+            let swipe = try await call("multi_swipe",["paths":paths],false)
+            let press = try await call("multi_long_press",["points":starts],false)
+            for result in [swipe,press] {
+                precondition((result["text"] as! String).contains("三指下滑截屏") == (policy == "screen_shot"))
+            }
+        }
+        touch.holdBackend = "uinput"
+        precondition(touch.presses.count == pressCount + 2 && touch.swipes.count == swipeCount + 2)
+        print("OK  MIUI 10 default policy detection, disabled shortcut and no gesture replay")
     }
 
     private static func checkGestureArguments(_ rpc: (String, JSON, Int?) async throws -> JSON) async throws {
@@ -415,6 +430,24 @@ struct MCPServiceTests {
     }
 
     private static func startDeviceAgent(in directory: URL) async throws -> Process {
+        // Exercise the actual remote shell snippets with both Android 9 and 11 outputs.
+        let commands = #"""
+        #!/bin/bash
+        case "$(basename "$0") $*" in
+          "getprop ro.miui.ui.version.name") if [[ -f policy ]]; then echo V10; else echo V125; fi ;;
+          "getprop ro.build.version.sdk") if [[ -f policy ]]; then echo 28; else echo 30; fi ;;
+          "settings get system three_gesture_down") if [[ -f policy ]]; then echo null; else echo screen_shot; fi ;;
+          "dumpsys window policy") echo "      mThreeGestureDown=$(cat policy)" ;;
+          "dumpsys window displays") echo "Display info without focus" ;;
+          "dumpsys window") echo "mCurrentFocus=Window{test u0 $(cat focus)}" ;;
+          *) exit 1 ;;
+        esac
+        """#
+        for name in ["getprop","settings","dumpsys"] {
+            let file = directory.appendingPathComponent(name)
+            try commands.write(to:file,atomically:true,encoding:.utf8)
+            try FileManager.default.setAttributes([.posixPermissions:0o755],ofItemAtPath:file.path)
+        }
         let adb = directory.appendingPathComponent("adb")
         try #"""
         #!/bin/bash
@@ -427,9 +460,8 @@ struct MCPServiceTests {
               "sh -c 'slow'") printf 'started'; exec sleep 15 ;;
               "sh -c 'block'") touch running; exec sleep 15 ;;
               "sh -c "*) exit 91 ;;
-              *three_gesture_down*) echo screen_shot; exit ;;
+              *three_gesture_down*|*"dumpsys window displays"*) PATH="$PWD:$PATH" exec /bin/sh -c "$5" ;;
               *three_gesture_long_press*) cat setting; exit ;;
-              *"dumpsys window displays"*) echo "mCurrentFocus=Window{test u0 $(cat focus)}"; exit ;;
             esac
         fi
         if [[ "${3:-}" != forward ]]; then exec ../adb "$@"; fi

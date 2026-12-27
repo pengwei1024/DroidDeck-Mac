@@ -54,8 +54,12 @@ extension MCPService {
             // UIAutomator2 uses both void (JSON null) and boolean methods.
             guard result is NSNull || result as? Bool == true else { throw Failure("设备未能执行 \(name)。") }
         }
+        // Some Android 9 builds send even the usage text to stderr and exit 0
+        // for unknown commands. Capture both streams for the probe and dispatch.
+        // Only pass key codes as positional arguments, never as shell text.
+        let inputCommand = ["sh","-c",#"exec input "$@" 2>&1"#,"input"]
         func input(_ argv: [String]) async throws {
-            let message = try await deviceCommand(["input"] + argv, context)
+            let message = try await deviceCommand(inputCommand + argv, context)
             guard message.isEmpty else { throw Failure("设备不支持该按键操作，或拒绝了输入。\(message.prefix(240))") }
         }
         try context.check()
@@ -118,9 +122,8 @@ extension MCPService {
             guard let codes = args["keyCodes"] as? [Int], Set(codes).count == codes.count else {
                 throw Failure("组合键的按键编码不能重复。")
             }
-            // On Android 11 an unknown input command can exit 0 and print its
-            // error only to stderr. Pick a backend before sending any keys.
-            let help = try await deviceCommand(["input"], context)
+            // Pick a backend before sending any keys. Never replay a shortcut.
+            let help = try await deviceCommand(inputCommand, context)
             if lacksKeyCombination(help) {
                 guard (args["durationMs"] as? Int ?? 0) == 0 else {
                     throw Failure("设备不支持定时组合键。请省略 durationMs，使用修饰键加一个普通键。")
