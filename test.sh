@@ -48,6 +48,8 @@ Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/WirelessProbe.swift Tests/Droid
 "$root/wireless-probe"
 Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/APKExport.swift Tests/DroidDeckTests/APKExportTests.swift -o "$root/apk-export"
 "$root/apk-export"
+Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/AppLabels.swift Tests/DroidDeckTests/AppLabelsTests.swift -o "$root/app-labels"
+"$root/app-labels"
 Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/ADBShell.swift Tests/DroidDeckTests/ADBShellTests.swift -o "$root/adb-shell"
 "$root/adb-shell"
 Scripts/swiftc.sh "${core[@]}" Sources/DroidDeck/MCPTransport.swift Tests/DroidDeckTests/MCPTransportTests.swift -o "$root/mcp-transport"

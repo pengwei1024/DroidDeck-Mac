@@ -9,11 +9,14 @@ struct WirelessForm {
     private(set) var pairingPort = ""
     private var editedHost = false
     private var editedPort = false
+    private var editedPairingPort = false
 
     var port: String { pairing ? pairingPort : connectionPort }
+    var hasManualPort: Bool { pairing ? editedPairingPort : editedPort }
+    var validAddress: Bool { Self.validHost(host) != nil }
     var target: String? {
         guard let address = Self.validHost(host) else { return nil }
-        let raw = port.isEmpty && !pairing ? "5555" : port
+        let raw = port
         guard raw.utf8.allSatisfy({ (48...57).contains($0) }), let n = UInt16(raw), n > 0 else { return nil }
         if pairing && (code.utf8.count != 6 || !code.utf8.allSatisfy({ (48...57).contains($0) })) { return nil }
         return "\(address):\(n)"
@@ -45,6 +48,7 @@ struct WirelessForm {
         if pairing {
             if digits != pairingPort { code = "" }
             pairingPort = digits
+            editedPairingPort = true
         } else {
             connectionPort = digits
             editedPort = true
@@ -56,6 +60,7 @@ struct WirelessForm {
         if !host.isEmpty {
             code = ""
             if !editedPort { connectionPort = "" }
+            if !editedPairingPort { pairingPort = "" }
         }
         host = value
     }
@@ -65,19 +70,35 @@ struct WirelessForm {
         if explicit {
             editedHost = false
             editedPort = false
+            editedPairingPort = false
             if endpoint?.host != host { pairingPort = ""; code = "" }
         } else {
             guard !editedHost else { return }
             if !host.isEmpty, host != endpoint?.host,
-               editedPort || !pairingPort.isEmpty || !code.isEmpty { return }
+               editedPort || editedPairingPort || !code.isEmpty { return }
         }
         updateHost(endpoint?.host ?? "")
         if !editedPort { connectionPort = endpoint?.port.map(String.init) ?? "" }
     }
 
+    mutating func discover(_ services: WirelessServices, device: WirelessEndpoint?, reset: Bool = false) {
+        if reset {
+            if pairing { editedPairingPort = false } else { editedPort = false }
+        }
+        let detected = services.resolve(host:host,device:device)
+        if !editedPort { connectionPort = detected.connection.map(String.init) ?? "" }
+        if !editedPairingPort {
+            let value = detected.pairing.map(String.init) ?? ""
+            if !pairingPort.isEmpty && pairingPort != value { code = "" }
+            pairingPort = value
+        }
+    }
+
     mutating func paired() {
         pairing = false
         pairingPort = ""
+        editedPairingPort = false
+        editedHost = true
         code = ""
     }
 

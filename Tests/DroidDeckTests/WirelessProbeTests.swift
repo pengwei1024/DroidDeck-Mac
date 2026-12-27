@@ -16,7 +16,7 @@ struct WirelessProbeTests {
         default via 192.168.8.1 dev wlan1 table wlan1 proto static
         192.168.8.0/24 dev wlan1 src 192.168.8.99
         """
-        let expected = WirelessEndpoint(host:"192.168.8.20",port:38361)
+        let expected = WirelessEndpoint(host:"192.168.8.20",port:38361,wirelessEnabled:true)
         precondition(WirelessEndpoint.parse(multiple) == expected)
         precondition(WirelessEndpoint.parse(multiple + "\nenabled 0")?.port == 5555)
         precondition(WirelessEndpoint.parse(multiple + "\ntls 65536\ntcp -1")?.port == nil)
@@ -34,6 +34,31 @@ struct WirelessProbeTests {
         precondition(WirelessEndpoint.parse("dhcp.wlan0.ipaddress 10.1.2.3\ndefault dev wlan0 src 10.1.2.3 linkdown") == nil)
         print("OK  ignores non-Wi-Fi, invalid and stale addresses")
 
+        let advertisements = """
+        List of discovered mdns services
+        adb-phonex _adb-tls-connect._tcp.  192.168.8.20:39387
+        adb-phonex _adb-tls-connect._tcp  192.168.8.20:39387
+        adb-phonex _adb-tls-pairing._tcp.local.  192.168.8.20:37029
+        adb-other  _adb-tls-connect._tcp 192.168.8.2:43110
+        adb-legacy _adb._tcp 10.0.1.5:5555
+        bad _adb-tls-connect._tcp 192.168.8.20:65536
+        bad _adb-tls-pairing._tcp 192.168.8.20:0
+        bad _http._tcp 192.168.8.20:80
+        bad _adb-tls-connect._tcp 192.168.8.200:38911
+        """
+        let services = WirelessServices(advertisements)
+        let host = expected.host
+        precondition(services.resolve(host:host,device:nil) == (39387,37029))
+        precondition(services.resolve(host:host,device:expected) == (38361,37029))
+        precondition(services.resolve(host:"192.168.8.2",device:expected) == (43110,nil))
+        precondition(services.resolve(host:"10.0.1.5",device:nil) == (5555,nil))
+        precondition(services.resolve(host:"10.0.1.55",device:nil) == (nil,nil))
+        let off = WirelessEndpoint(host:host,port:nil,wirelessEnabled:false)
+        precondition(services.resolve(host:host,device:off) == (nil,nil))
+        let changing = WirelessServices(advertisements + "\nX _adb-tls-connect._tcp 192.168.8.20:38213")
+        precondition(changing.resolve(host:host,device:nil) == (nil,37029))
+        print("OK  mDNS discovery matches IP, rejects ambiguous ports and separates pairing from connect")
+
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at:dir,withIntermediateDirectories:false)
@@ -43,6 +68,7 @@ struct WirelessProbeTests {
         #!/bin/sh
         set -eu
         cd "$(dirname "$0")"
+        if [ "$*" = "mdns services" ]; then cat advertisements; exit; fi
         [ "$#" = 5 ] && [ "$1" = -s ] && [ "$2" = ABC ] && [ "$3" = shell ] && [ "$4" = -T ] || exit 1
         case "$5" in
           *service.adb.tls.port*service.adb.tcp.port*"ip -o -4 addr"*"ip -4 route"*) ;;
@@ -53,10 +79,13 @@ struct WirelessProbeTests {
         """#
         try fixture.write(to:adb,atomically:true,encoding:.utf8)
         try multiple.write(to:dir.appendingPathComponent("fixture"),atomically:true,encoding:.utf8)
+        try advertisements.write(to:dir.appendingPathComponent("advertisements"),atomically:true,encoding:.utf8)
         try fm.setAttributes([.posixPermissions:0o755], ofItemAtPath:adb.path)
         let client = Client(tools:Tools(adb:adb,scrcpy:dir,assets:dir),serial:"ABC")
         let found = try await client.wirelessEndpoint()
         precondition(found == expected)
+        let result = try await client.tools.wirelessServices()
+        precondition(result == services)
         print("PASS  single read-only request pinned to selected serial")
     }
 }

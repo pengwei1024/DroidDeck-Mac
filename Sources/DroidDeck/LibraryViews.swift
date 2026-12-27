@@ -29,6 +29,9 @@ struct ConnectView: View {
     @EnvironmentObject var s: Store
     @Environment(\.dismiss) var dismiss
     @State private var form = WirelessForm()
+    @State private var services = WirelessServices()
+    @State private var discoveryID = UUID()
+    @State private var searching = true
     @State private var message = ""
     @State private var waiting = false
     @FocusState private var editingPort: Bool
@@ -47,8 +50,8 @@ struct ConnectView: View {
                 if pair {
                     guard reply.localizedCaseInsensitiveContains("successfully paired") else { throw Failure(reply) }
                     form.paired()
-                    message = "配对成功，请核对无线调试主页上的连接端口。"
-                    s.refreshAddress()
+                    message = "配对成功，可直接使用自动识别的连接端口。"
+                    discoveryID = UUID()
                 } else {
                     guard reply.lowercased().contains("connected to") else { throw Failure(reply) }
                     await s.scan()
@@ -59,38 +62,74 @@ struct ConnectView: View {
         }
     }
 
+    private func discover() async {
+        while !Task.isCancelled {
+            if !waiting {
+                s.refreshAddress()
+                let found = try? await s.tools.wirelessServices()
+                guard !Task.isCancelled else { return }
+                if !waiting {
+                    services = found ?? WirelessServices()
+                    form.discover(services,device:s.wirelessAddress)
+                    searching = false
+                }
+            }
+            do { try await Task.sleep(for:.seconds(3)) } catch { return }
+        }
+    }
+
     private var suggestion: some View {
         HStack(spacing:10) {
-            if s.readingAddress {
-                ProgressView().controlSize(.small)
-                Text("正在读取手机的 Wi-Fi 地址…")
-            } else if let address = s.wirelessAddress {
+            if let address = s.wirelessAddress {
                 Image(systemName:"wifi").foregroundColor(.mintText)
                 Text(s.device?.model ?? "当前设备").lineLimit(1).truncationMode(.middle)
                 Text(address.host).mono(12).textSelection(.enabled)
-                if form.host != address.host || form.connectionPort != (address.port.map(String.init) ?? "") {
-                    Spacer()
-                    Button("使用此地址") { form.suggest(address,explicit:true) }.buttonStyle(TextAction()).fixedSize()
+                Spacer(minLength:0)
+                if form.host != address.host {
+                    Button("使用此地址") {
+                        form.suggest(address,explicit:true)
+                    }.buttonStyle(TextAction()).fixedSize()
                 }
-            } else if s.canReadAddress {
-                Image(systemName:"wifi.slash")
-                Text("未获取到 Wi-Fi 地址，请检查手机网络或手动输入。")
+            } else if s.readingAddress && form.host.isEmpty {
+                ProgressView().controlSize(.small)
+                Text("正在读取手机的 Wi-Fi 地址…")
             } else {
                 Image(systemName:"keyboard")
-                Text("未连接已授权的手机，请手动输入。")
-                Spacer()
-                if let last = s.lastWirelessAddress {
+                Text("输入手机 IP 后自动查找端口")
+                Spacer(minLength:0)
+                if !s.canReadAddress, let last = s.lastWirelessAddress, form.host != last.host {
                     Button("填入上次 IP") {
                         form.suggest(WirelessEndpoint(host:last.host,port:nil),explicit:true)
                     }.buttonStyle(TextAction()).fixedSize().help(last.host)
                 }
             }
-            if s.canReadAddress && !s.readingAddress {
-                Spacer(minLength:0)
-                IconButton("arrow.clockwise","重新读取手机 Wi-Fi 地址") { s.refreshAddress() }
+            IconButton("arrow.clockwise","立即重新获取地址和端口") {
+                searching = true
+                discoveryID = UUID()
             }
         }.font(.system(size:12)).foregroundColor(.muted).frame(maxWidth:.infinity,minHeight:30,alignment:.leading)
             .padding(.horizontal,11).padding(.vertical,6).background(Color.sidebar,in:RoundedRectangle(cornerRadius:10))
+    }
+
+    @ViewBuilder private var portStatus: some View {
+        if form.hasManualPort {
+            Button("恢复自动获取端口") {
+                form.discover(services,device:s.wirelessAddress,reset:true)
+                discoveryID = UUID()
+            }.buttonStyle(TextAction())
+        } else if !form.port.isEmpty {
+            Label(form.pairing ? "已自动获取配对端口" : "已自动获取连接端口",systemImage:"checkmark.circle.fill")
+                .foregroundColor(.mintText)
+        } else if form.validAddress {
+            if let device = s.wirelessAddress, device.host == form.host, device.wirelessEnabled == false {
+                Text("手机未开启无线调试。请在开发者选项中开启，端口会自动填入。")
+            } else if searching {
+                Text("正在查找端口…")
+            } else {
+                Text(form.pairing ? "等待手机广播配对端口，也可手动输入弹窗内的端口。"
+                     : "暂未发现端口，正在自动重试。也可输入手机「无线调试」主页上的端口。")
+            }
+        }
     }
 
     var body: some View {
@@ -112,13 +151,14 @@ struct ConnectView: View {
                 }
                 VStack(alignment:.leading,spacing:7) {
                     Text(form.pairing ? "配对端口" : "连接端口").fontWeight(.medium)
-                    TextField(form.pairing ? "必填" : "默认 5555",text:Binding(get:{ form.port },set:{ form.setPort($0) }))
+                    TextField("自动获取",text:Binding(get:{ form.port },set:{ form.setPort($0) }))
                         .focused($editingPort).field()
                 }.frame(width:124)
             }
             if form.pairing { SecureField("6 位配对码",text:$form.code).field() }
-            Text(form.pairing ? "在手机「无线调试」中点「使用配对码配对设备」，填写弹窗中的配对端口和配对码。"
-                 : "让手机和 Mac 连接同一网络。Android 11 及以上首次使用请先配对，再填写「无线调试」主页上的连接端口。")
+            portStatus.foregroundColor(.muted).font(.system(size:12)).fixedSize(horizontal:false,vertical:true)
+            Text(form.pairing ? "在手机「无线调试」里点「使用配对码配对设备」，保持弹窗打开，输入六位配对码。"
+                 : "让手机和 Mac 连接同一网络。首次使用无线调试请先配对。旧版 ADB 若已启用 TCP 模式，可手动填入 5555。")
                 .foregroundColor(.muted).fixedSize(horizontal:false,vertical:true).lineSpacing(4)
             if !message.isEmpty { Text(message).textSelection(.enabled).lineLimit(6) }
             HStack {
@@ -128,10 +168,13 @@ struct ConnectView: View {
                 Button(form.pairing ? "配对" : "连接"){ connect() }.keyboardShortcut(.defaultAction).disabled(form.target == nil)
             }
         }.disabled(waiting).interactiveDismissDisabled(waiting).padding(26).frame(width:462)
-            .onAppear { s.refreshAddress() }
+            .task(id:discoveryID) { await discover() }
             .onChange(of:s.wirelessAddress,initial:true) { _, address in
-                if !waiting { form.suggest(address) }
+                guard !waiting else { return }
+                form.suggest(address)
+                form.discover(services,device:address)
             }
+            .onChange(of:form.host) { _,_ in form.discover(services,device:s.wirelessAddress) }
     }
 }
 

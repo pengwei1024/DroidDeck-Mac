@@ -23,7 +23,9 @@ struct WirelessFormTests {
         form.paired()
         precondition(form.code.isEmpty && form.pairingPort.isEmpty && form.target == "192.168.0.2:40101")
         form.suggest(next)
-        precondition(form.target == "192.168.0.3:5555")
+        precondition(form.host == first.host)
+        form.suggest(next,explicit:true)
+        precondition(form.target == nil)
         form.setPort("41055")
         form.suggest(first)
         precondition(form.target == "192.168.0.3:41055")
@@ -55,6 +57,33 @@ struct WirelessFormTests {
             precondition(form.target == nil)
         }
         print("OK  manual entry, pasted endpoints, IPv6 and input validation")
+
+        form = WirelessForm()
+        let advertised = WirelessServices("""
+        dev _adb-tls-connect._tcp 192.168.0.2:39387
+        dev _adb-tls-pairing._tcp 192.168.0.2:38901
+        """)
+        form.setHost(first.host)
+        form.discover(advertised,device:nil)
+        precondition(form.target == "192.168.0.2:39387")
+        form.setPort("44444")
+        form.discover(advertised,device:first)
+        precondition(form.target == "192.168.0.2:44444")
+        form.discover(advertised,device:nil,reset:true)
+        form.pairing = true
+        form.code = "654321"
+        precondition(form.target == "192.168.0.2:38901")
+        form.discover(WirelessServices("dev _adb-tls-pairing._tcp 192.168.0.2:34001"),device:nil)
+        precondition(form.code.isEmpty && form.pairingPort == "34001")
+        form.setPort("33551")
+        form.code = "654321"
+        form.discover(advertised,device:nil)
+        precondition(form.target == "192.168.0.2:33551")
+        form.paired()
+        precondition(form.target == "192.168.0.2:39387" && form.code.isEmpty)
+        form.discover(WirelessServices(),device:nil)
+        precondition(form.target == nil)
+        print("OK  automatic port changes, expired pairing code, user overrides and reset")
 
         let directory = URL(fileURLWithPath:CommandLine.arguments[1]).appendingPathComponent("wireless")
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)

@@ -3,25 +3,48 @@ import UniformTypeIdentifiers
 
 struct AppsView: View {
     @EnvironmentObject var s: Store
-    @State private var packages: [String] = []
+    @State private var apps: [InstalledApp] = []
+    @State private var labels: [String:String]?
+    @State private var refreshID = UUID()
+    @State private var readingNames = false
+    @State private var namesUnavailable = false
     @State private var query = ""
     @State private var stop = ""
     @State private var all = false
     @State private var loading = false
     @State private var apk: URL?
-    var filtered: [String] { packages.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) } }
-    func refresh() {
+    var filtered: [InstalledApp] {
+        let search = query.trimmingCharacters(in:.whitespacesAndNewlines)
+        return apps.filter { $0.matches(search) }
+    }
+    func refresh(reloadNames: Bool = true) {
+        if reloadNames { labels = nil }
+        refreshID = UUID()
+    }
+    private func load(_ request: UUID) async {
         let c = s.client
         loading = true
-        Task {
-            defer { loading = false }
-            do {
-                let text = try await c.text(["pm","list","packages"] + (all ? [] : ["-3"]))
-                packages = text.split(whereSeparator:\.isNewline).compactMap { line in
-                    let name = String(line.dropFirst(8))
-                    return line.hasPrefix("package:") && Path.validPackage(name) ? name : nil
-                }.sorted()
-            } catch { s.error = error.localizedDescription }
+        readingNames = false
+        namesUnavailable = false
+        do {
+            let text = try await c.text(["pm","list","packages","--user","current"] + (all ? [] : ["-3"]))
+            guard !Task.isCancelled, request == refreshID, c.serial == s.selected else { return }
+            apps = InstalledApp.list(text,labels:labels ?? [:])
+            loading = false
+            guard labels == nil, !apps.isEmpty else { return }
+            readingNames = true
+            let names = try? await c.appLabels()
+            guard !Task.isCancelled, request == refreshID, c.serial == s.selected else { return }
+            readingNames = false
+            namesUnavailable = names?.isEmpty != false
+            if let names, !names.isEmpty {
+                labels = names
+                apps = InstalledApp.list(text,labels:names)
+            }
+        } catch {
+            guard !Task.isCancelled, request == refreshID, c.serial == s.selected else { return }
+            loading = false
+            s.error = error.localizedDescription
         }
     }
     func choose() {
@@ -54,29 +77,51 @@ struct AppsView: View {
         }
     }
     var body: some View {
+        let rows = filtered
         VStack(spacing:16) {
             HStack(spacing:12) {
-                Search(prompt:"搜索包名",query:$query)
+                Search(prompt:"搜索应用名称或包名",query:$query)
                 Picker("",selection:$all) { Text("第三方").tag(false); Text("全部应用").tag(true) }
-                    .labelsHidden().pickerStyle(.segmented).frame(width:162).disabled(loading).onChange(of:all){ _,_ in refresh() }
+                    .labelsHidden().pickerStyle(.segmented).frame(width:162).disabled(loading).onChange(of:all){ _,_ in refresh(reloadNames:false) }
                 Button { choose() } label:{ Label("安装 APK",systemImage:"plus") }.buttonStyle(ActionStyle(primary:true)).disabled(s.busy)
                 IconButton("arrow.clockwise","刷新应用"){ refresh() }.disabled(loading)
             }
             VStack(spacing:0) {
                 HStack {
-                    Text("应用包名 · \(filtered.count)"); Spacer()
+                    Text("应用名称 / 包名 · \(rows.count)")
+                    if readingNames {
+                        ProgressView().controlSize(.mini)
+                        Text("正在读取名称…").font(.caption)
+                    } else if namesUnavailable {
+                        Text("未能读取名称，已显示包名").font(.caption)
+                    }
+                    Spacer()
                     Text("应用操作").font(.system(size:12))
                 }.foregroundColor(.muted).rowLine()
-                if loading { ProgressView().frame(maxWidth:.infinity,maxHeight:.infinity) }
-                else if filtered.isEmpty { Empty(icon:"square.stack.3d.up",title:"未找到应用",hint:"可切换到全部应用，或调整搜索词。") }
+                if loading || (readingNames && rows.isEmpty) { ProgressView().frame(maxWidth:.infinity,maxHeight:.infinity) }
+                else if rows.isEmpty { Empty(icon:"square.stack.3d.up",title:"未找到应用",hint:"可切换到全部应用，或调整搜索词。") }
                 else {
                     ScrollView {
                         LazyVStack(spacing:0) {
-                            ForEach(filtered,id:\.self) { name in
+                            ForEach(rows) { app in
+                                let name = app.id
                                 HStack(spacing:11) {
-                                    Image(systemName:"app.dashed").foregroundColor(.brand)
-                                    Text(name).mono(13).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-                                    if name == s.activity?.package { Text("前台").foregroundColor(.mintText).font(.caption) }
+                                    BadgeIcon(icon:"square.stack.3d.up",color:.brand,size:32)
+                                    VStack(alignment:.leading,spacing:3) {
+                                        HStack(spacing:7) {
+                                            if let label = app.label {
+                                                Text(label).font(.system(size:14,weight:.semibold)).lineLimit(1).help(label)
+                                            } else {
+                                                Text(name).mono(13).lineLimit(1).truncationMode(.middle).help(name)
+                                            }
+                                            if name == s.activity?.package {
+                                                Text("前台").foregroundColor(.mintText).font(.caption).fixedSize()
+                                            }
+                                        }
+                                        if app.label != nil {
+                                            Text(name).mono(12).foregroundColor(.muted).lineLimit(1).truncationMode(.middle).help(name)
+                                        }
+                                    }.textSelection(.enabled).frame(minHeight:55,alignment:.leading)
                                     Spacer()
                                     IconButton("doc.on.doc","复制包名"){ s.copy(name) }
                                     IconButton("play","启动应用"){ launch(name) }.disabled(s.busy)
@@ -91,7 +136,7 @@ struct AppsView: View {
                     }
                 }
             }.card()
-        }.onAppear { refresh() }
+        }.task(id:refreshID) { await load(refreshID) }
             .alert("强制停止应用？",isPresented:Binding(get:{!stop.isEmpty},set:{if !$0 { stop = "" }})) {
                 Button("取消",role:.cancel){}
                 Button("停止",role:.destructive) {
@@ -102,7 +147,7 @@ struct AppsView: View {
                         s.toast("已停止 " + name)
                     }
                 }
-            } message: { Text(stop + "\n未保存的数据可能丢失。") }
+            } message: { Text((labels?[stop].map { $0 + "\n" } ?? "") + stop + "\n未保存的数据可能丢失。") }
             .alert("在当前设备安装 APK？",isPresented:Binding(get:{apk != nil},set:{if !$0 { apk = nil }})) {
                 Button("取消",role:.cancel){}
                 Button("安装") {

@@ -6,7 +6,7 @@ import Combine
 @MainActor
 final class MCPService: ObservableObject {
     static let defaultPort: UInt16 = 17890
-    static let appVersion = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.1"
+    static let appVersion = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.2.0"
     private let transport = MCPTransport()
     private let automation: Uiautomator
     let multiTouch: MultiTouchDriving
